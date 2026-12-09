@@ -207,6 +207,13 @@ class TestMoneyReconciliation(FrappeTestCase):
                 "company": self.container.company, "parent_account": parent_account,
                 "account_type": "Bank", "is_group": 0,
             }).insert(ignore_permissions=True).name
+        # ERPNext links a ledger to one company Bank Account; reuse it across tests.
+        # Isolation comes from each test's unique bank reference, not the account.
+        existing = frappe.db.get_value("Bank Account", {
+            "company": self.container.company, "account": ledger_account, "is_company_account": 1,
+        }, "name")
+        if existing:
+            return existing
         return frappe.get_doc({
             "doctype": "Bank Account", "account_name": f"Money Test {self.token}", "bank": bank,
             "is_company_account": 1, "company": self.container.company,
