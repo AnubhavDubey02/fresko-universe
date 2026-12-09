@@ -158,5 +158,50 @@ class TestCommercialContract(unittest.TestCase):
         self.assertEqual(event["snapshot"], self.service._snapshot(doc))
 
 
+
+class TestSellingAgentChannel(unittest.TestCase):
+    """2026-12-08 owner decision: SNS sells as agent; the agent is the debtor."""
+
+    def setUp(self):
+        self.service = _subject()
+        self.service._linked = lambda doctype, name: types.SimpleNamespace(name=name)
+        # Outward evidence is outside this rule; isolate the party/alias conditions.
+        self.service._effective_movement = lambda sale: "EVIDENCED"
+
+    def test_direct_is_default_and_cannot_name_an_agent(self):
+        self.assertIsNone(self.service._sales_channel(None, None))
+        self.assertIsNone(self.service._sales_channel("DIRECT", None))
+        with self.assertRaisesRegex(ValidationError, "cannot name a selling agent"):
+            self.service._sales_channel("DIRECT", "SNS")
+
+    def test_selling_agent_requires_an_agent(self):
+        self.assertEqual(self.service._sales_channel("SELLING_AGENT", "SNS"), "SNS")
+        with self.assertRaises(ValidationError):
+            self.service._sales_channel("SELLING_AGENT", None)
+        with self.assertRaisesRegex(ValidationError, "Invalid sales_channel"):
+            self.service._sales_channel("CONSIGNMENT", "SNS")
+
+    def _sale(self, **changes):
+        sale = {"name": "SYN-SALE", "status": "DRAFT", "party_state": "KNOWN", "customer": None,
+                "alias_mapping": None, "alias_resolution": "UNKNOWN", "lines": [], "sales_channel": None}
+        sale.update(changes)
+        return types.SimpleNamespace(get=lambda key, default=None: sale.get(key, default), **sale)
+
+    def test_unresolved_end_buyer_does_not_block_an_agent_sale(self):
+        kinds = {kind for kind, _ in self.service._pending_sale_conditions(
+            self._sale(sales_channel="SELLING_AGENT", customer="SNS"))}
+        self.assertNotIn("ALIAS_UNRESOLVED", kinds)
+        self.assertNotIn("PARTY_UNKNOWN", kinds)
+
+    def test_unresolved_buyer_still_blocks_a_direct_or_legacy_sale(self):
+        for channel in (None, "DIRECT"):
+            kinds = {kind for kind, _ in self.service._pending_sale_conditions(self._sale(sales_channel=channel))}
+            self.assertIn("ALIAS_UNRESOLVED", kinds, channel)
+
+    def test_agent_alias_remap_still_raises_conflict_state_when_superseded(self):
+        kinds = {kind for kind, _ in self.service._pending_sale_conditions(
+            self._sale(sales_channel="SELLING_AGENT", customer="SNS", alias_resolution="SUPERSEDED"))}
+        self.assertIn("ALIAS_CONFLICT", kinds)
+
 if __name__ == "__main__":
     unittest.main()

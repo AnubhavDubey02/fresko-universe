@@ -32,6 +32,10 @@
     {
       "id": "unassigned_evidence_company",
       "path": "scripts/prove_unassigned_evidence_upgrade.py"
+    },
+    {
+      "id": "sales_channel_selling_agent",
+      "path": "scripts/prove_sales_channel_upgrade.py"
     }
   ]
 }

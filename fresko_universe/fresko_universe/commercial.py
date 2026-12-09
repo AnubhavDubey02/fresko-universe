@@ -49,8 +49,8 @@ def supersede_sale(sale_name, *, source_event_id, reason, source_evidence, chang
 
 
 @frappe.whitelist(methods=["POST"])
-def create_sale(*, company, container, sale_at, source_evidence, source_event_id, lines, raw_party_alias=None, party_state='UNKNOWN', currency='INR', deal=None, raw_movement_at=None):
-    return service.create_sale(company=company, container=container, sale_at=sale_at, source_evidence=source_evidence, source_event_id=source_event_id, lines=lines, raw_party_alias=raw_party_alias, party_state=party_state, currency=currency, deal=deal, raw_movement_at=raw_movement_at)
+def create_sale(*, company, container, sale_at, source_evidence, source_event_id, lines, raw_party_alias=None, party_state='UNKNOWN', currency='INR', deal=None, raw_movement_at=None, sales_channel=None, selling_agent=None):
+    return service.create_sale(company=company, container=container, sale_at=sale_at, source_evidence=source_evidence, source_event_id=source_event_id, lines=lines, raw_party_alias=raw_party_alias, party_state=party_state, currency=currency, deal=deal, raw_movement_at=raw_movement_at, sales_channel=sales_channel, selling_agent=selling_agent)
 
 
 @frappe.whitelist(methods=["POST"])
