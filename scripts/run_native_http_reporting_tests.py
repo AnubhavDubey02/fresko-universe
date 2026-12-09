@@ -170,7 +170,7 @@ def run_tests():
         status == 200 and
         msg.get("company") == "Wind Power LLC" and
         isinstance(msg.get("containers"), list) and
-        msg.get("supported_reports") == ["container_stock", "receivables", "sales"]
+        msg.get("supported_reports") == ["container_stock", "debtor_statement", "receivables", "sales"]
     )
     results.append({
         "id": "HTTP-ACCOUNTS-CONTEXT",
@@ -184,7 +184,7 @@ def run_tests():
     print(f"HTTP-ACCOUNTS-CONTEXT: {'PASS' if context_passed else 'FAIL'} (HTTP {status})")
 
     # 6. execute_report endpoints
-    for report_name in ["container_stock", "sales", "receivables"]:
+    for report_name in ["container_stock", "sales", "receivables", "debtor_statement"]:
         status, body = acc_client.post(
             "/api/method/fresko_universe.reporting_engine.execute_report",
             {"report": report_name, "container": CONTAINER_A}
@@ -212,7 +212,7 @@ def run_tests():
         print(f"HTTP-EXECUTE-{report_name.upper()}: {'PASS' if rep_passed else 'FAIL'} (HTTP {status}, {len(rows)} rows)")
 
     # 7. export_report_csv endpoints
-    for report_name in ["container_stock", "sales", "receivables"]:
+    for report_name in ["container_stock", "sales", "receivables", "debtor_statement"]:
         status, body = acc_client.post(
             "/api/method/fresko_universe.reporting_engine.export_report_csv",
             {"report": report_name, "container": CONTAINER_A}
