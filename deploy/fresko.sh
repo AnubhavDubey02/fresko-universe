@@ -18,7 +18,8 @@ need_docker() {
   fi
 }
 
-random_secret() { LC_ALL=C tr -dc 'A-Za-z0-9' </dev/urandom | head -c 24; }
+# openssl ships with macOS and Linux; avoids `tr | head` SIGPIPE under pipefail.
+random_secret() { openssl rand -hex 16; }
 
 site_name() { grep -E '^SITE_NAME=' "$ENV_FILE" | cut -d= -f2-; }
 
