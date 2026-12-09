@@ -24,8 +24,10 @@ TITLES = {
     'debtor_statement': 'Debtor statement',
     'debtor_master': 'Debtor statement - all containers',
     'sale_sheet': 'Sale sheet',
+    'payment_sheet': 'Payment sheet - receipts and splits',
 }
-TOTAL_ROWS = {'TOTAL', 'CURRENCY_TOTAL', 'DEBTOR_TOTAL', 'DEBTOR_GRAND_TOTAL', 'DEBTOR_SUBTOTAL', 'CONTAINER_TOTAL'}
+TOTAL_ROWS = {'TOTAL', 'CURRENCY_TOTAL', 'DEBTOR_TOTAL', 'DEBTOR_GRAND_TOTAL', 'DEBTOR_SUBTOTAL', 'CONTAINER_TOTAL',
+              'RECEIPTS_TOTAL', 'SETOFFS_TOTAL', 'PAYMENTS_GRAND_TOTAL'}
 FOOTNOTE = ('Read-only ledger report. UNKNOWN is not zero. CLEARED means covered on bank slips '
             '(bank pending); SETTLED means bank-cleared or cash-declared.')
 
@@ -113,4 +115,11 @@ def export_report_pdf(report: str, container: str, as_of: str | None = None):
 def export_debtor_master_pdf(debtor: str, as_of: str | None = None):
     result = engine.execute_debtor_master(debtor, as_of)
     return _pdf_file(result, report='debtor_master', title=TITLES['debtor_master'],
+                     subject=f"Debtor {result.get('debtor')}", identity=debtor)
+
+
+@frappe.whitelist()
+def export_payment_sheet_pdf(debtor: str, as_of: str | None = None):
+    result = engine.execute_payment_sheet(debtor, as_of)
+    return _pdf_file(result, report='payment_sheet', title=TITLES['payment_sheet'],
                      subject=f"Debtor {result.get('debtor')}", identity=debtor)

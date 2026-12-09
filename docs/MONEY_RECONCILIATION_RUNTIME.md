@@ -248,6 +248,31 @@ agree rates and quantities before asking for payment. It reads only
   in a single unit.
 - The PDF shows a shorter column set (`pdf_columns`) with no internal record
   identifiers. The screen and CSV keep the full columns and source references.
+## Payment sheet (`execute_payment_sheet`, owner workflow 2026-12-09)
+
+This is the numbered receipt register for one debtor, the app version of the SNS
+master waterfall. It is read-only and uses the same principal and unique-Company
+checks as the other reports.
+
+- `RECEIPT` rows come from INFLOW Collections attributed to the debtor. They are
+  numbered by `effective_at`, then name, and show:
+  - mode (channel / rail), reference, payer and amount;
+  - bank state: `BANK_CLEARED`, `SLIP_BANK_PENDING`, `CASH_DECLARED` or
+    `NOT_YET_ELIGIBLE`;
+  - `allocated_to`: the approved Payment Allocations at the cutoff as
+    `container number: amount`, plus any unallocated remainder.
+- A receipt awaiting approval is listed as `AWAITING_APPROVAL` and is not counted in
+  any total. Superseded or reversed receipts, and receipts dated after the cutoff,
+  are left out.
+- `SETOFF` rows are the debtor's approved Receivable Adjustments, for example
+  `CUSTOMER_PAID_EXPENSE_SETOFF` when the debtor paid a clearing agent in cash on
+  Fresko's behalf, with applied and unapplied amounts.
+- `RECEIPTS_TOTAL`, `SETOFFS_TOTAL` and `PAYMENTS_GRAND_TOTAL` give the control
+  summary. A receipt with an unknown amount makes the totals UNKNOWN, never zero.
+- A split to a Container the user may not read is shown as `NOT_VISIBLE`, never
+  named. CSV and PDF exports are recomputed server-side. The Today page's statement
+  tab has a "Download payment sheet PDF" button, and MCP has a read-only
+  `payment_sheet` tool.
 ## Branded PDF exports (`report_pdf`)
 
 - `report_pdf.export_report_pdf(report, container, as_of)` and

@@ -272,9 +272,11 @@ var fresko_today = {
             total.append(me.figures(t));
             out.append(total);
         });
-        var pdf = me.make('button', 'btn btn-primary ft-big', 'Download PDF'); pdf.type = 'button';
-        pdf.addEventListener('click', function() { me.download_pdf(result.debtor, pdf); });
-        out.append(pdf);
+        var pdf = me.make('button', 'btn btn-primary ft-big', 'Download statement PDF'); pdf.type = 'button';
+        pdf.addEventListener('click', function() { me.download_pdf(result.debtor, pdf, 'export_debtor_master_pdf'); });
+        var payments = me.make('button', 'btn btn-default ft-big', 'Download payment sheet PDF'); payments.type = 'button';
+        payments.addEventListener('click', function() { me.download_pdf(result.debtor, payments, 'export_payment_sheet_pdf'); });
+        out.append(pdf, payments);
         view.containers.forEach(function(row) {
             var card = me.make('article', 'ft-card ft-tone-' + me.state_tone(row.statement_state));
             card.append(me.make('p', 'ft-kicker', 'Arrived ' + (row.arrival_date || 'date unknown')));
@@ -295,11 +297,12 @@ var fresko_today = {
         if (row.rates_pending_lines) list.append(me.make('dt', null, 'Lines waiting for rates'), me.make('dd', null, String(row.rates_pending_lines)));
         return list;
     },
-    download_pdf: function(debtor, button) {
+    download_pdf: function(debtor, button, method) {
         var me = this;
+        if (['export_debtor_master_pdf', 'export_payment_sheet_pdf'].indexOf(method) < 0) return Promise.resolve();
         button.disabled = true;
         me.status('Preparing PDF...');
-        return me.call('fresko_universe.report_pdf.export_debtor_master_pdf', {debtor: debtor}).then(function(file) {
+        return me.call('fresko_universe.report_pdf.' + method, {debtor: debtor}).then(function(file) {
             if (!file || file.read_only !== true || file.mime_type !== 'application/pdf' || typeof file.content_base64 !== 'string') throw Error('Bad file');
             var raw = atob(file.content_base64), bytes = new Uint8Array(raw.length);
             for (var i = 0; i < raw.length; i++) bytes[i] = raw.charCodeAt(i);

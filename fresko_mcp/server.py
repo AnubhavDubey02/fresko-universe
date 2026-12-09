@@ -53,6 +53,11 @@ TOOLS = {
         "method": "fresko_universe.reporting_engine.execute_debtor_master",
         "http": "GET", "params": {"debtor": STRING, "as_of": STRING}, "required": ["debtor"],
     },
+    "payment_sheet": {
+        "description": "Numbered receipt register for one debtor (for example SNS): date, mode, reference, amount, bank state, how each receipt was split across containers, set-offs and control totals. Read-only.",
+        "method": "fresko_universe.reporting_engine.execute_payment_sheet",
+        "http": "GET", "params": {"debtor": STRING, "as_of": STRING}, "required": ["debtor"],
+    },
     "preview_payment_split": {
         "description": "Preview how one approved, attributed receipt would be split across the debtor's containers, oldest first. Nothing is written. Read-only.",
         "method": "fresko_universe.money.plan_oldest_first_allocation",

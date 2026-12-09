@@ -823,3 +823,175 @@ def execute_debtor_master(debtor: str, as_of: str | None = None):
 @frappe.whitelist()
 def export_debtor_master_csv(debtor: str, as_of: str | None = None):
     return _csv_file(execute_debtor_master(debtor, as_of), 'debtor_master', debtor)
+
+
+MAX_PAYMENT_RECEIPTS = 1000
+PAYMENT_COLUMNS = (
+    'row_type', 'company', 'debtor', 'entry_no', 'effective_at', 'mode', 'reference', 'payer', 'amount', 'currency',
+    'bank_state', 'allocated_to', 'allocated_amount', 'unallocated_amount', 'state', 'source_references', 'as_of',
+)
+PAYMENT_PDF_COLUMNS = ('row_type', 'entry_no', 'effective_at', 'mode', 'reference', 'payer', 'amount', 'bank_state',
+                       'allocated_to', 'unallocated_amount', 'state')
+_RECEIPT_FIELDS = ['name', 'effective_at', 'payment_channel', 'rail', 'source_classification', 'bank_reference',
+                   'payer_raw', 'currency']
+
+
+def _receipt_state(pos):
+    if pos.get('status') != 'APPROVED':
+        return 'AWAITING_APPROVAL'
+    if pos.get('amount_state') != 'KNOWN' or pos.get('amount') is None:
+        return 'AMOUNT_UNKNOWN'
+    if pos.get('is_bank_cleared'):
+        return 'BANK_CLEARED'
+    if pos.get('is_bank_pending') and pos.get('bank_state') == 'AUTHORIZATION_INPROCESS':
+        return 'SLIP_BANK_PENDING'
+    if pos.get('is_cash_received'):
+        return 'CASH_DECLARED'
+    return 'NOT_YET_ELIGIBLE'
+
+
+def _allocation_target(app, user, company, labels):
+    """Readable Container number for an approved allocation; never guessed."""
+    container = app.get('container')
+    if not container and app.get('sale'):
+        container = frappe.db.get_value('Fresko Commercial Sale', app['sale'], 'container')
+    if not container:
+        return 'UNKNOWN'
+    if container not in labels:
+        try:
+            labels[container] = _container(container, user, company).container_no or container
+        except (frappe.PermissionError, frappe.DoesNotExistError):
+            labels[container] = 'NOT_VISIBLE'
+    return labels[container]
+
+
+def _payment_sheet(debtor, company, user, cutoff):
+    """Numbered receipt register for one debtor with container splits and set-offs.
+
+    Receipts come from approved Collections attributed to the debtor; their
+    splits are the approved Payment Allocations at the cutoff. Set-offs (for
+    example cash the debtor paid to a clearing agent for Fresko) are approved
+    Receivable Adjustments. Unapproved receipts are listed, never counted.
+    """
+    from fresko_universe import money
+    as_of = cutoff.isoformat(sep=' ') if cutoff else None
+    listed = frappe.get_list('Fresko Collection', filters={'company': company, 'customer': debtor, 'direction': 'INFLOW'},
+                             fields=_RECEIPT_FIELDS, limit_page_length=MAX_PAYMENT_RECEIPTS + 1,
+                             order_by='effective_at asc, name asc')
+    if len(listed) > MAX_PAYMENT_RECEIPTS:
+        _bad()
+    receipts, labels, warnings = [], {}, []
+    for entry in listed:
+        pos = money.get_collection_position(entry.name, as_of)
+        if not pos.get('exists'):
+            continue
+        if pos.get('company') != company:
+            _deny()
+        if cutoff and entry.effective_at and str(entry.effective_at) > cutoff.isoformat(sep=' '):
+            continue
+        receipts.append((entry, pos))
+    receipts.sort(key=lambda r: (r[0].effective_at is None, str(r[0].effective_at or ''), r[0].name))
+    rows, totals = [], {}
+    for number, (entry, pos) in enumerate(receipts, start=1):
+        state = _receipt_state(pos)
+        currency = pos.get('currency') or entry.currency
+        amount = None if state == 'AMOUNT_UNKNOWN' else _number(pos['amount'], 'amount')
+        splits, allocated = [], Decimal('0')
+        for app in pos.get('allocations') or []:
+            value = _number(app.get('amount'), 'amount')
+            allocated += value
+            splits.append(f"{_allocation_target(app, user, company, labels)}: {_money(value)}")
+        unallocated = None if amount is None else amount - allocated
+        mode = ' / '.join(str(v) for v in (entry.payment_channel, entry.rail or entry.source_classification) if v)
+        rows.append(_row(row_type='RECEIPT', company=company, debtor=debtor, entry_no=number,
+                         effective_at=str(entry.effective_at) if entry.effective_at else None, mode=mode or None,
+                         reference=entry.bank_reference or None, payer=entry.payer_raw or None, amount=_money(amount),
+                         currency=currency, bank_state=pos.get('bank_state'), allocated_to='; '.join(splits) or None,
+                         allocated_amount=_money(allocated), unallocated_amount=_money(unallocated), state=state,
+                         source_references=entry.name, as_of=pos.get('as_of')))
+        if state == 'AWAITING_APPROVAL':
+            continue
+        total = totals.setdefault(currency, {'amount': Decimal('0'), 'allocated': Decimal('0'), 'unallocated': Decimal('0'),
+                                             'unknown': False, 'count': 0, 'setoff': Decimal('0'), 'setoff_unapplied': Decimal('0')})
+        total['count'] += 1
+        total['allocated'] += allocated
+        if amount is None:
+            total['unknown'] = True
+        else:
+            total['amount'] += amount
+            total['unallocated'] += unallocated
+    view = money.get_customer_receivable(debtor, company, as_of)
+    if view.get('company') != company or view.get('customer') != debtor:
+        _deny()
+    for adj in view.get('adjustments') or []:
+        currency = adj.get('currency')
+        amount, unapplied = _number(adj.get('amount'), 'amount'), _number(adj.get('unapplied_amount'), 'amount')
+        rows.append(_row(row_type='SETOFF', company=company, debtor=debtor, entry_no=None, effective_at=None,
+                         mode=adj.get('adjustment_type'), reference=None, payer=debtor, amount=_money(amount),
+                         currency=currency, bank_state=None, allocated_to=None, allocated_amount=_money(amount - unapplied),
+                         unallocated_amount=_money(unapplied), state='APPROVED_SETOFF', source_references=adj.get('name'),
+                         as_of=view.get('as_of')))
+        total = totals.setdefault(currency, {'amount': Decimal('0'), 'allocated': Decimal('0'), 'unallocated': Decimal('0'),
+                                             'unknown': False, 'count': 0, 'setoff': Decimal('0'), 'setoff_unapplied': Decimal('0')})
+        total['setoff'] += amount
+        total['setoff_unapplied'] += unapplied
+    for currency, total in sorted(totals.items(), key=lambda t: str(t[0])):
+        known = not total['unknown']
+        rows.append(_row(row_type='RECEIPTS_TOTAL', company=company, debtor=debtor, entry_no=total['count'], effective_at=None,
+                         mode=None, reference=None, payer=None, amount=_money(total['amount']) if known else None,
+                         currency=currency, bank_state=None, allocated_to=None, allocated_amount=_money(total['allocated']),
+                         unallocated_amount=_money(total['unallocated']) if known else None,
+                         state='KNOWN' if known else 'AMOUNT_UNKNOWN', source_references=None, as_of=as_of or 'LIVE'))
+        if total['setoff']:
+            rows.append(_row(row_type='SETOFFS_TOTAL', company=company, debtor=debtor, entry_no=None, effective_at=None,
+                             mode=None, reference=None, payer=None, amount=_money(total['setoff']), currency=currency,
+                             bank_state=None, allocated_to=None, allocated_amount=_money(total['setoff'] - total['setoff_unapplied']),
+                             unallocated_amount=_money(total['setoff_unapplied']), state='KNOWN', source_references=None,
+                             as_of=as_of or 'LIVE'))
+        grand = total['amount'] + total['setoff']
+        rows.append(_row(row_type='PAYMENTS_GRAND_TOTAL', company=company, debtor=debtor, entry_no=None, effective_at=None,
+                         mode=None, reference=None, payer=None, amount=_money(grand) if known else None, currency=currency,
+                         bank_state=None, allocated_to=None,
+                         allocated_amount=_money(total['allocated'] + total['setoff'] - total['setoff_unapplied']),
+                         unallocated_amount=_money(total['unallocated'] + total['setoff_unapplied']) if known else None,
+                         state='KNOWN' if known else 'AMOUNT_UNKNOWN', source_references=None, as_of=as_of or 'LIVE'))
+    if not rows:
+        rows.append(_row(row_type='NO_RECEIPTS', company=company, debtor=debtor, entry_no=None, effective_at=None, mode=None,
+                         reference=None, payer=None, amount=None, currency=None, bank_state=None, allocated_to=None,
+                         allocated_amount=None, unallocated_amount=None, state='NO_RECEIPTS', source_references=None,
+                         as_of=as_of or 'LIVE'))
+    if len(rows) > MAX_ROWS:
+        _bad()
+    states = {r['state'] for r in rows if r['row_type'] == 'RECEIPT'}
+    if 'AWAITING_APPROVAL' in states:
+        warnings.append('Receipts awaiting approval are listed but not counted in any total.')
+    if 'AMOUNT_UNKNOWN' in states:
+        warnings.append('A receipt amount is UNKNOWN: receipt totals are UNKNOWN, never zero.')
+    if 'NOT_YET_ELIGIBLE' in states:
+        warnings.append('Some receipts are approved but not yet bank-cleared, an InProcess slip or declared cash.')
+    if 'NOT_VISIBLE' in labels.values():
+        warnings.append('Some splits go to Containers you may not read; they are shown as NOT_VISIBLE.')
+    warnings.append('SLIP_BANK_PENDING means allocated on an Authorization InProcess slip; the bank has not settled yet.')
+    warnings.append('Set-offs are approved adjustments, for example cash the debtor paid to others on Fresko behalf.')
+    return rows, warnings
+
+
+@frappe.whitelist()
+def execute_payment_sheet(debtor: str, as_of: str | None = None):
+    """Read-only numbered receipt register for one debtor (for example SNS)."""
+    if type(debtor) is not str or not debtor.strip() or len(debtor) > 140:
+        _bad()
+    cutoff = _cutoff(as_of)
+    user, company = _principal()
+    rows, warnings = _payment_sheet(debtor, company, user, cutoff)
+    return {'report': 'payment_sheet', 'company': company, 'debtor': debtor,
+            'as_of': cutoff.isoformat(sep=' ') if cutoff else 'LIVE',
+            'columns': list(PAYMENT_COLUMNS), 'pdf_columns': list(PAYMENT_PDF_COLUMNS), 'rows': rows,
+            'warnings': warnings, 'read_only': True,
+            'status': 'COMPLETE_WITH_LIMITATIONS' if warnings else 'COMPLETE',
+            'source_authority': 'Fresko Money approved collections, allocations and adjustments by debtor'}
+
+
+@frappe.whitelist()
+def export_payment_sheet_csv(debtor: str, as_of: str | None = None):
+    return _csv_file(execute_payment_sheet(debtor, as_of), 'payment_sheet', debtor)
