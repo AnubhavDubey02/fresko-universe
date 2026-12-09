@@ -126,13 +126,14 @@ class TestMoneyReconciliation(FrappeTestCase):
         self.assertEqual(doc.status, "APPROVED")
         return doc
 
-    def _sale(self, amount="1000", *, event="sale", resolved=True, rate_known=True):
+    def _sale(self, amount="1000", *, event="sale", resolved=True, rate_known=True, container=None, evidence=None):
+        container, evidence = container or self.container, evidence or self.evidence
         raw = f"Money Alias {self.token}:{event}"
         if resolved:
             frappe.set_user(self.salesperson)
             mapping = self._doc("Fresko Party Alias Mapping", commercial.propose_alias_mapping(
                 company=self.container.company, raw_alias=raw, proposed_customer=self.customer,
-                evidence=self.evidence.name, source_event_id=f"{self.token}:alias:{event}",
+                evidence=evidence.name, source_event_id=f"{self.token}:alias:{event}",
             ))
             frappe.set_user(self.maker)
             commercial.verify_alias_mapping(mapping.name)
@@ -140,15 +141,15 @@ class TestMoneyReconciliation(FrappeTestCase):
             commercial.approve_alias_mapping(mapping.name)
         frappe.set_user(self.salesperson)
         sale = self._doc(SALE, commercial.create_sale(
-            company=self.container.company, container=self.container.name,
-            sale_at="2026-09-21 10:00:00", source_evidence=self.evidence.name,
+            company=container.company, container=container.name,
+            sale_at="2026-09-21 10:00:00", source_evidence=evidence.name,
             source_event_id=f"{self.token}:{event}", raw_party_alias=raw, party_state="KNOWN",
             currency=self.masters["currency"], lines=[{
                 "line_key": "source-line-1", "source_line_ref": "1", "item": self.masters["item"],
-                "container_lot": self.container.lots[0].name, "raw_lot_text": "MONEY-LOT", "lot_state": "KNOWN",
+                "container_lot": container.lots[0].name, "raw_lot_text": "MONEY-LOT", "lot_state": "KNOWN",
                 "qty": "1", "qty_state": "KNOWN", "uom": self.masters["uom"],
                 "rate": amount if rate_known else None, "price_state": "PROPOSED" if rate_known else "UNKNOWN",
-                "rate_basis": "RATE_ASSERTION" if rate_known else "NONE", "evidence": self.evidence.name,
+                "rate_basis": "RATE_ASSERTION" if rate_known else "NONE", "evidence": evidence.name,
             }],
         ))
         commercial.submit_sale(sale.name)
@@ -836,6 +837,102 @@ class TestMoneyReconciliation(FrappeTestCase):
         retained_bytes = retained.encode("utf-8") if isinstance(retained, str) else retained
         self.assertEqual(retained_bytes, source_bytes)
 
+    # --- Oldest-first allocation proposal (owner decision 2026-12-08) ---
+
+    def _dated_container(self, arrival, *, label):
+        frappe.set_user("Administrator")
+        container = make_container(self.masters, lot_no="MONEY-LOT", inward_qty=100,
+                                   container_no=f"OLDEST-{label}-{self.token}")
+        # make_container defaults arrival_date to today; set or clear it explicitly.
+        frappe.db.set_value("Fresko Container", container.name, "arrival_date", arrival)
+        evidence = frappe.get_doc({"doctype": "Fresko Evidence", "container": container.name, "evidence_type": "Note",
+                                   "notes": f"Synthetic oldest-first source {label} {self.token}"}).insert(ignore_permissions=True)
+        return container.reload(), evidence
+
+    def _waterfall(self, *, old_rate="600", new_rate="1000", receipt="1000", new_arrival="2026-09-10"):
+        frappe.set_user("Administrator")
+        frappe.db.set_value("Fresko Container", self.container.name, "arrival_date", "2026-09-01")
+        newer, newer_evidence = self._dated_container(new_arrival, label="NEW")
+        old_sale = self._sale(old_rate or "1", event="old", rate_known=old_rate is not None)
+        new_sale = self._sale(new_rate, event="new", container=newer, evidence=newer_evidence)
+        frappe.set_user("Administrator")
+        slip_evidence = frappe.get_doc({"doctype": "Fresko Evidence", "container": self.container.name, "evidence_type": "Note",
+                                        "notes": f"Synthetic pooled receipt {self.token}"}).insert(ignore_permissions=True)
+        slip_evidence.container = None
+        slip_evidence.save(ignore_permissions=True)
+        coll = self._approve(self._collection(receipt, event="waterfall", customer=self.customer,
+                                              source_evidence=slip_evidence.name), "collection")
+        return coll, old_sale, new_sale, slip_evidence
+
+    def _oldest_plan(self, coll, user=None):
+        frappe.set_user(user or self.checker)
+        return money.plan_oldest_first_allocation(collection=coll.name)
+
+    def test_oldest_first_plan_pays_oldest_container_and_carries_forward(self):
+        coll, old_sale, new_sale, _ = self._waterfall()
+        plan = self._oldest_plan(coll)
+        self.assertEqual([(a["sale"], a["amount"]) for a in plan["allocations"]],
+                         [(old_sale.name, "600.00"), (new_sale.name, "400.00")])
+        self.assertEqual(plan["proposed_amount"], "1000.00")
+        self.assertEqual(plan["unallocated_remainder"], "0.00")
+        self.assertTrue(plan["approval_required"])
+        self.assertFalse(frappe.get_all(ALLOCATION, filters={"collection": coll.name}))
+
+    def test_oldest_first_proposal_needs_review_and_approval_then_settles_in_order(self):
+        coll, old_sale, new_sale, slip = self._waterfall()
+        frappe.set_user(self.maker)
+        result = money.propose_oldest_first_allocation(collection=coll.name, evidence=slip.name,
+                                                       source_event_id=f"{self.token}:oldest")
+        self.assertEqual({a["status"] for a in result["allocations"]}, {"REVIEW_PENDING"})
+        self.assertEqual(self._receivable(old_sale)["cash_applied_amount"], "0.00")
+        for entry in result["allocations"]:
+            self.documents[ALLOCATION].append(entry["allocation"])
+            frappe.set_user(self.checker)
+            money.verify_payment_allocation(entry["allocation"])
+            frappe.set_user(self.approver)
+            money.approve_payment_allocation(entry["allocation"])
+        self.assertEqual(self._receivable(old_sale)["outstanding_receivable"], "0.00")
+        self.assertEqual(self._receivable(new_sale)["outstanding_receivable"], "600.00")
+        frappe.set_user(self.maker)
+        again = money.propose_oldest_first_allocation(collection=coll.name, evidence=slip.name,
+                                                      source_event_id=f"{self.token}:oldest")
+        self.assertTrue(again["replayed"])
+        self.assertEqual(len(frappe.get_all(ALLOCATION, filters={"collection": coll.name})), 2)
+
+    def test_oldest_first_stops_at_an_older_debt_with_unknown_value(self):
+        coll, old_sale, _, _ = self._waterfall(old_rate=None)
+        plan = self._oldest_plan(coll)
+        self.assertEqual(plan["allocations"], [])
+        self.assertEqual(plan["stopped_at"]["sale"], old_sale.name)
+        self.assertEqual(plan["unallocated_remainder"], "1000.00")
+
+    def test_oldest_first_leaves_surplus_unallocated_and_lists_undated_containers(self):
+        coll, _, new_sale, _ = self._waterfall(receipt="2000", new_arrival=None)
+        plan = self._oldest_plan(coll)
+        self.assertEqual([a["amount"] for a in plan["allocations"]], ["600.00"])
+        self.assertEqual(plan["undated_sales"], [new_sale.name])
+        self.assertEqual(plan["unallocated_remainder"], "1400.00")
+
+    def test_oldest_first_requires_attributed_eligible_receipt_and_maker(self):
+        frappe.set_user("Administrator")
+        frappe.db.set_value("Fresko Container", self.container.name, "arrival_date", "2026-09-01")
+        self._sale("600", event="old")
+        unattributed = self._approve(self._collection("100", event="unattributed"), "collection")
+        with self.assertRaisesRegex(frappe.ValidationError, "DEBTOR_UNATTRIBUTED"):
+            self._oldest_plan(unattributed)
+        pending = self._approve(self._collection(
+            "100", event="pending-bank", customer=self.customer, payment_channel="BANK", bank_state="PENDING",
+            source_classification="RTGS_NEFT", rail="RTGS", bank_reference=f"OLDEST-{self.token}",
+            bank_account=self._bank_account()), "collection")
+        with self.assertRaisesRegex(frappe.ValidationError, "BANK_PENDING_INELIGIBLE"):
+            self._oldest_plan(pending)
+        coll = self._approve(self._collection("100", event="attributed", customer=self.customer), "collection")
+        self.assertEqual(self._oldest_plan(coll, user=self.approver)["proposed_amount"], "100.00")
+        frappe.set_user(self.approver)
+        with self.assertRaises(frappe.PermissionError):
+            money.propose_oldest_first_allocation(collection=coll.name, evidence=self.evidence.name,
+                                                  source_event_id=f"{self.token}:approver")
+        self.assertFalse(frappe.get_all(ALLOCATION, filters={"collection": coll.name}))
     @staticmethod
     def _cleanup_test_files(file_names, evidence_names):
         # Scope by this test's Evidence identity even if a faulty binding chose
