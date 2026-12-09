@@ -27,9 +27,11 @@ class TestWhatsAppWebhook(FrappeTestCase):
         super().setUpClass()
         frappe.set_user("Administrator")
         if not frappe.db.exists("User", INTAKE_USER):
-            frappe.get_doc({"doctype": "User", "email": INTAKE_USER, "first_name": "WhatsApp Intake",
-                            "send_welcome_email": 0, "user_type": "System User",
-                            "roles": [{"role": "Fresko Salesperson"}]}).insert(ignore_permissions=True)
+            # The full suite creates many users; lift Frappe's hourly creation throttle for this fixture only.
+            with patch.dict(frappe.local.conf, {"throttle_user_limit": 10 ** 6}):
+                frappe.get_doc({"doctype": "User", "email": INTAKE_USER, "first_name": "WhatsApp Intake",
+                                "send_welcome_email": 0, "user_type": "System User",
+                                "roles": [{"role": "Fresko Salesperson"}]}).insert(ignore_permissions=True)
 
     def setUp(self):
         frappe.set_user("Guest")
