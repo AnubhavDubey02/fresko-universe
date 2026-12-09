@@ -224,3 +224,14 @@ Container the user may read. It is the cross-container version of
   Unreadable Containers are omitted, never estimated. At most 300 Containers per
   Company are read; beyond that the request fails closed.
 - The CSV export is recomputed server-side with the same formula-injection guard.
+## Branded PDF exports (`report_pdf`)
+
+- `report_pdf.export_report_pdf(report, container, as_of)` and
+  `report_pdf.export_debtor_master_pdf(debtor, as_of)` re-run the authorized report
+  server-side and render it with Frappe's PDF engine: A4 landscape, page numbers.
+- Every PDF carries the Fresko Universal logo in the header and as a faint
+  watermark. The logo is read from
+  `fresko_universe/public/images/fresko-universal-logo.png`; until that owner-supplied
+  file exists, the original `fresko-logo.svg` mark is used.
+- Report text is HTML-escaped, UNKNOWN is printed as UNKNOWN, and total rows are
+  highlighted. The Reports page has a "Download PDF" button next to "Download CSV".

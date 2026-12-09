@@ -29,6 +29,7 @@ var fresko_reports = {
           '<label>As-of date/time (optional, site time)<input id="frp-cutoff" type="datetime-local" step="1" /></label>' +
           '<div class="frp-actions"><button type="button" id="frp-run" class="btn btn-primary">Run report</button>' +
           '<button type="button" id="frp-export" class="btn btn-default" disabled>Download CSV</button>' +
+          '<button type="button" id="frp-export-pdf" class="btn btn-default" disabled>Download PDF</button>' +
           '<button type="button" id="frp-refresh" class="btn btn-default">Refresh access</button></div></div>' +
           '<p id="frp-status" class="frp-status" role="status" aria-live="polite">Checking permitted company and containers…</p>' +
           '<section id="frp-warnings" aria-label="Report limitations"></section>' +
@@ -39,6 +40,7 @@ var fresko_reports = {
         });
         el('frp-run').addEventListener('click', function() { me.run(); });
         el('frp-export').addEventListener('click', function() { me.export_csv(); });
+        el('frp-export-pdf').addEventListener('click', function() { me.export_pdf(); });
         el('frp-refresh').addEventListener('click', function() { me.load_context(); });
         me.load_context();
     },
@@ -47,6 +49,7 @@ var fresko_reports = {
     clear_results: function(message) {
         ++this.generation; this.current = null;
         this.el('frp-export').disabled = true;
+        this.el('frp-export-pdf').disabled = true;
         this.el('frp-output').replaceChildren();
         this.el('frp-warnings').replaceChildren();
         if (message) this.status(message);
@@ -101,6 +104,7 @@ var fresko_reports = {
             me.current = {args: args, data: data};
             me.render(data);
             me.el('frp-export').disabled = false;
+            me.el('frp-export-pdf').disabled = false;
             me.status('Read-only report ready — ' + data.rows.length + ' rows. Source: ' + data.source_authority);
         }).catch(function() {
             if (seq === me.generation) me.status('Report could not be loaded. No ledger changes were made.');
@@ -153,5 +157,28 @@ var fresko_reports = {
         }).catch(function() {
             if (seq === me.generation) me.status('CSV export unavailable; no file or ledger changes made.');
         }).finally(function() { if (seq === me.generation && me.current) me.el('frp-export').disabled = false; });
+    },
+    export_pdf: function() {
+        var me = this, current = me.current;
+        if (!current) return Promise.resolve();
+        var seq = me.generation;
+        me.el('frp-export-pdf').disabled = true;
+        me.status('Rechecking access and generating branded server-side PDF…');
+        return Promise.resolve(frappe.call({method: 'fresko_universe.report_pdf.export_report_pdf', args: current.args})).then(function(reply) {
+            if (reply && reply.exc) throw new Error('PDF unavailable');
+            var file = reply && reply.message;
+            if (seq !== me.generation || !me.current) return;
+            if (!file || file.read_only !== true || !file.filename || !file.filename.endsWith('.pdf') ||
+                file.mime_type !== 'application/pdf' || typeof file.content_base64 !== 'string') throw Error('Bad export');
+            var raw = atob(file.content_base64), bytes = new Uint8Array(raw.length);
+            for (var i = 0; i < raw.length; i++) bytes[i] = raw.charCodeAt(i);
+            var url = URL.createObjectURL(new Blob([bytes], {type: file.mime_type}));
+            var a = document.createElement('a'); a.href = url; a.download = file.filename;
+            document.body.append(a); a.click(); a.remove();
+            setTimeout(function() { URL.revokeObjectURL(url); }, 1000);
+            me.status('Branded PDF downloaded from reauthorized read-only report (' + file.rows + ' rows).');
+        }).catch(function() {
+            if (seq === me.generation) me.status('PDF export unavailable; no file or ledger changes made.');
+        }).finally(function() { if (seq === me.generation && me.current) me.el('frp-export-pdf').disabled = false; });
     }
 };
