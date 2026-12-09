@@ -43,13 +43,15 @@ jobs:
         run: |
           set -euo pipefail
           for i in $(seq 1 60); do
-            curl -fsS http://localhost:8080/api/method/ping >/dev/null && break
+            curl -fsS http://localhost:8080/api/method/ping >/dev/null 2>&1 && break
             sleep 5
           done
+          check() { local code; code=$(curl -s -o /dev/null -w '%{http_code}' "http://localhost:8080$1"); echo "$code $1"; [ "$code" = "200" ]; }
           curl -fsS http://localhost:8080/api/method/ping | grep -q pong
-          curl -fsS -o /dev/null -w '%{http_code}\n' http://localhost:8080/login | grep -q 200
-          curl -fsS -o /dev/null http://localhost:8080/assets/fresko_universe/images/fresko-universal-logo.png
-          curl -fsS -o /dev/null http://localhost:8080/assets/fresko_universe/js/fresko_shell.js
+          check /login
+          check /assets/fresko_universe/images/fresko-universal-logo.png
+          check /assets/fresko_universe/js/fresko_shell.js
+          check /assets/fresko_universe/css/fresko_shell.css
           cd deploy && docker compose --env-file .env exec -T backend bench --site fresko.localhost list-apps | tee /tmp/apps.txt
           grep -q fresko_universe /tmp/apps.txt
           docker compose --env-file .env exec -T backend bench --site fresko.localhost execute frappe.db.exists --args "['Page', 'fresko-today']" | grep -q fresko-today

@@ -8,12 +8,9 @@ WORKDIR /home/frappe/frappe-bench
 
 COPY --chown=frappe:frappe fresko_universe /home/frappe/frappe-bench/apps/fresko_universe
 
-# Fresko ships plain JS/CSS (no bundles): register the app and link its public assets.
+# The base image declares sites/ as a volume, so build-time edits there are discarded:
+# apps.txt and the public-asset link are (re)created at startup by the compose configurator.
 RUN ./env/bin/pip install --no-cache-dir -e apps/fresko_universe \
- && touch sites/apps.txt \
- && (grep -qx fresko_universe sites/apps.txt || printf 'fresko_universe\n' >> sites/apps.txt) \
- && mkdir -p sites/assets \
- && ln -sfn /home/frappe/frappe-bench/apps/fresko_universe/fresko_universe/public sites/assets/fresko_universe \
  && rm -rf apps/fresko_universe/fresko_universe/tests apps/fresko_universe/tests
 
 LABEL org.opencontainers.image.source="https://github.com/AnubhavDubey02/fresko-universe" \
