@@ -235,3 +235,23 @@ Container the user may read. It is the cross-container version of
   file exists, the original `fresko-logo.svg` mark is used.
 - Report text is HTML-escaped, UNKNOWN is printed as UNKNOWN, and total rows are
   highlighted. The Reports page has a "Download PDF" button next to "Download CSV".
+
+## Today page (`/app/fresko-today`, phone-first)
+
+This is the daily screen for every Fresko operator role. After sign-in, operators
+land on it (`default_route`); their previous primary page is kept as `desk_route`.
+It is also the first tab of the mobile bottom bar.
+
+- **To do**: the existing role-aware `get_operator_action_feed`, as large cards.
+  Items you can act on come first; blocked items show the server's reason. Simple
+  checker steps (verify or approve a Sale, receipt, payment allocation or buyer
+  mapping) are one tap after a confirmation. The tap sends the version the user saw,
+  so stale or out-of-role actions are refused by the server. Every other action
+  opens the full workspace.
+- **SNS statement** (Accounts and Approvers): pick who owes us. The page shows the
+  cross-container total, one card per Container (oldest first) with a plain-language
+  colour-coded state and figures, and a **Download PDF** button for the branded PDF.
+  UNKNOWN is never shown as zero.
+- **Reports**: links to the container reports, the full workspace and the money desk.
+- No new server logic or permissions: it reads only existing whitelisted endpoints.
+  All text is set with `textContent`; the page contains no `innerHTML`.

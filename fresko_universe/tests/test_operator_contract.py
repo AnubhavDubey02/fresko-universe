@@ -151,9 +151,10 @@ class TestOperatorBootContract(OperatorContractOfflineBase):
         self.assertIn("propose_rate", fresko["capabilities"])
         self.assertNotIn("verify_sale", fresko["capabilities"])
         self.assertNotIn("view_money", fresko["capabilities"])
-        self.assertEqual(fresko["default_route"], "fresko-workspace")
+        self.assertEqual(fresko["default_route"], "fresko-today")
+        self.assertEqual(fresko["desk_route"], "fresko-workspace")
         self.assertTrue(fresko["is_operator"])
-        self.assertEqual(fresko["allowed_routes"], ["fresko-workspace"])
+        self.assertEqual(fresko["allowed_routes"], ["fresko-today", "fresko-workspace"])
 
     def test_accounts_capabilities_and_route(self):
         bootinfo = {}
@@ -166,7 +167,8 @@ class TestOperatorBootContract(OperatorContractOfflineBase):
         self.assertIn("view_money", fresko["capabilities"])
         self.assertIn("capture_collection", fresko["capabilities"])
         self.assertNotIn("approve_sale", fresko["capabilities"])
-        self.assertEqual(fresko["default_route"], "fresko-money")
+        self.assertEqual(fresko["default_route"], "fresko-today")
+        self.assertEqual(fresko["desk_route"], "fresko-money")
         self.assertTrue(fresko["is_operator"])
         self.assertIn("fresko-money", fresko["allowed_routes"])
 
@@ -179,7 +181,8 @@ class TestOperatorBootContract(OperatorContractOfflineBase):
         self.assertEqual(fresko["persona"], "approver")
         self.assertIn("approve_sale", fresko["capabilities"])
         self.assertIn("view_money", fresko["capabilities"])
-        self.assertEqual(fresko["default_route"], "fresko-workspace")
+        self.assertEqual(fresko["default_route"], "fresko-today")
+        self.assertEqual(fresko["desk_route"], "fresko-workspace")
         self.assertTrue(fresko["is_operator"])
 
     def test_multi_role_capability_union(self):
@@ -191,7 +194,9 @@ class TestOperatorBootContract(OperatorContractOfflineBase):
         self.assertEqual(fresko["persona"], "multi_role")
         self.assertIn("create_sale", fresko["capabilities"])
         self.assertIn("verify_sale", fresko["capabilities"])
-        self.assertEqual(fresko["default_route"], "fresko-money")
+        self.assertEqual(fresko["default_route"], "fresko-today")
+        self.assertEqual(fresko["desk_route"], "fresko-money")
+        self.assertIn("fresko-today", fresko["allowed_routes"])
         self.assertIn("fresko-workspace", fresko["allowed_routes"])
         self.assertIn("fresko-money", fresko["allowed_routes"])
 
@@ -201,7 +206,8 @@ class TestOperatorBootContract(OperatorContractOfflineBase):
         self.frappe.get_roles = lambda u: ["Fresko Approver", "Fresko Accounts"]
         self.boot_mod.extend_bootinfo(bootinfo)
         fresko = bootinfo.get("fresko")
-        self.assertEqual(fresko["default_route"], "fresko-workspace")
+        self.assertEqual(fresko["default_route"], "fresko-today")
+        self.assertEqual(fresko["desk_route"], "fresko-workspace")
 
     def test_non_operator_fallback(self):
         bootinfo = {}

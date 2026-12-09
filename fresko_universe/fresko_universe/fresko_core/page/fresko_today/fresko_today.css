@@ -1,0 +1,37 @@
+/* Fresko Today: phone-first, large touch targets, readable without zooming. */
+.ft-root { max-width: 640px; margin: 0 auto; padding: 4px 4px 96px; font-size: 16px; color: #14261c; }
+.ft-brand { display: flex; flex-direction: column; align-items: center; padding: 8px 0 4px; }
+.ft-logo { height: 84px; width: auto; }
+.ft-hello { margin: 6px 0 0; font-size: 17px; font-weight: 600; color: #0f4d2a; }
+.ft-tabs { display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; gap: 6px; margin: 10px 0; position: sticky; top: 0; z-index: 2; background: #fff; padding: 6px 0; }
+.ft-tab { min-height: 48px; border: 1px solid #c9d6cc; border-radius: 24px; background: #fff; font-size: 15px; font-weight: 600; color: #0f4d2a; }
+.ft-tab.active { background: #0f4d2a; color: #fff; border-color: #0f4d2a; }
+.ft-status { min-height: 1.2em; margin: 4px 2px; color: #7a4a00; font-weight: 600; }
+.ft-bar { display: flex; justify-content: space-between; align-items: center; margin: 4px 2px 10px; }
+.ft-count { font-size: 18px; }
+.ft-card { background: #fff; border: 1px solid #dfe7e1; border-left: 6px solid #c9d6cc; border-radius: 12px; padding: 14px; margin: 0 0 12px; box-shadow: 0 1px 2px rgba(0,0,0,0.05); }
+.ft-card.ft-act { border-left-color: #b8902c; }
+.ft-kicker { margin: 0; font-size: 13px; color: #5b6b60; text-transform: uppercase; letter-spacing: 0.03em; }
+.ft-title { margin: 2px 0 4px; font-size: 18px; font-weight: 700; word-break: break-word; }
+.ft-sub, .ft-reason { margin: 2px 0; color: #3d4b42; }
+.ft-amount { margin: 4px 0; font-size: 17px; font-weight: 700; }
+.ft-actions { display: grid; gap: 8px; margin-top: 10px; }
+.ft-big { min-height: 52px; width: 100%; font-size: 17px; font-weight: 700; border-radius: 10px; }
+.ft-blocked { margin: 0; font-size: 14px; color: #7a4a00; }
+.ft-empty, .ft-loading { text-align: center; padding: 28px 8px; color: #3d4b42; font-size: 17px; }
+.ft-note { font-size: 14px; color: #5b6b60; margin: 6px 2px; }
+.ft-form { display: grid; gap: 10px; margin-bottom: 14px; }
+.ft-label { display: grid; gap: 6px; font-weight: 600; }
+.ft-input { min-height: 52px; font-size: 17px; }
+.ft-total .ft-big-amount { margin: 4px 0; font-size: 26px; font-weight: 800; color: #0f4d2a; }
+.ft-pill { display: inline-block; margin: 4px 0 8px; padding: 4px 12px; border-radius: 14px; font-weight: 700; font-size: 14px; background: #eef2ef; }
+.ft-figures { display: grid; grid-template-columns: 1fr auto; gap: 6px 12px; margin: 0; }
+.ft-figures dt { font-weight: 500; color: #3d4b42; }
+.ft-figures dd { margin: 0; text-align: right; font-weight: 700; font-variant-numeric: tabular-nums; }
+.ft-unknown { color: #9a5b00; font-style: italic; }
+.ft-tone-good { border-left-color: #1f8a4c; } .ft-tone-good .ft-pill { background: #dff3e6; color: #135c33; }
+.ft-tone-ok { border-left-color: #2f6fb0; } .ft-tone-ok .ft-pill { background: #e1ecf8; color: #1f4f80; }
+.ft-tone-warn { border-left-color: #b8902c; } .ft-tone-warn .ft-pill { background: #f7efd6; color: #6b5110; }
+.ft-tone-bad { border-left-color: #b3261e; } .ft-tone-bad .ft-pill { background: #f9e1df; color: #8c1d17; }
+.ft-tone-muted .ft-pill { background: #eef2ef; color: #3d4b42; }
+@media (min-width: 900px) { .ft-root { padding-top: 12px; } }
