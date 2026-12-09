@@ -83,7 +83,7 @@ class Scene:
         self.bank_pending={'company':'SYN-COMPANY-A','as_of':'2026-09-25 23:59:59',
            'pending_count':1,'collections':[{'name':'SYN-COLL-PENDING','company':'SYN-COMPANY-A',
            'currency':'INR','amount':'9000.00','amount_state':'KNOWN','bank_state':'AUTHORIZATION_INPROCESS',
-           'is_bank_cleared':False,'is_bank_pending':True}]}
+           'unallocated_amount':'9000.00','is_bank_cleared':False,'is_bank_pending':True}]}
         self.positions={
             'SYN-COLL-CLEARED':{'exists':True,'company':'SYN-COMPANY-A', 'is_bank_cleared':True, 'is_bank_pending':False,'is_cash_received':False},
             'SYN-COLL-PENDING':{'exists':True,'company':'SYN-COMPANY-A', 'is_bank_cleared':False, 'is_bank_pending':True,'is_cash_received':False},
@@ -222,6 +222,28 @@ class RealSourceReportingTest(unittest.TestCase):
         self.assertEqual(self.report('receivables')['rows'][0]['bank_state'],'BANK_PENDING')
         self.assertIsNone(self.report('receivables')['rows'][0]['applied_collections'])
         self.assertIsNone(self.report('receivables')['rows'][-1]['outstanding_amount'])
+    def test_inprocess_slip_allocation_is_provisional_not_cleared(self):
+        # 2026-12-08 owner decision: slip allocation is shown with its amounts, labelled pending.
+        self.scene.positions['SYN-COLL-PENDING']['bank_state']='AUTHORIZATION_INPROCESS'
+        self.scene.money_view['sales'][0]['payment_allocations'][0]['collection']='SYN-COLL-PENDING'
+        rows=self.report('receivables')['rows']
+        self.assertEqual(rows[0]['bank_state'],'SLIP_ALLOCATED_BANK_PENDING')
+        self.assertEqual(rows[0]['state'],'SLIP_ALLOCATED_BANK_PENDING')
+        self.assertNotIn('BANK_CLEARED',rows[0]['bank_state'])
+        self.assertEqual(rows[0]['applied_collections'],'12000.00')
+        self.assertEqual(rows[0]['outstanding_amount'],'18000.00')
+    def test_fully_slip_allocated_pending_receipt_is_not_listed_as_unattributed(self):
+        self.scene.bank_pending['collections'][0]['unallocated_amount']='0.00'
+        rows=self.report('receivables')['rows']
+        self.assertFalse([r for r in rows if r['row_type']=='COMPANY_BANK_PENDING_UNATTRIBUTED'])
+    def test_partly_slip_allocated_pending_receipt_shows_only_remainder(self):
+        self.scene.bank_pending['collections'][0]['unallocated_amount']='2500.00'
+        pending=next(r for r in self.report('receivables')['rows'] if r['row_type']=='COMPANY_BANK_PENDING_UNATTRIBUTED')
+        self.assertEqual(pending['receipt_amount'],'2500.00')
+    def test_unknown_pending_remainder_stays_unknown(self):
+        self.scene.bank_pending['collections'][0]['amount_state']='UNKNOWN'
+        pending=next(r for r in self.report('receivables')['rows'] if r['row_type']=='COMPANY_BANK_PENDING_UNATTRIBUTED')
+        self.assertIsNone(pending['receipt_amount'])
     def test_bank_different_tenant_denied(self):
         self.scene.positions['SYN-COLL-CLEARED']['company']='SYN-COMPANY-B'
         with self.assertRaises(self.f.PermissionError):self.report('receivables')

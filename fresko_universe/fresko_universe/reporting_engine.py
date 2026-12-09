@@ -296,6 +296,7 @@ def _receivables(doc, company, cutoff):
         if sale.get('company') != company or sale.get('container') != doc.name:
             _deny()
         bank_states = set()
+        slip_allocated = False
         for app in sale.get('payment_allocations') or []:
             key = app.get('collection')
             if not key:
@@ -306,7 +307,11 @@ def _receivables(doc, company, cutoff):
                     _deny()
                 collections[key] = pos
             pos = collections[key]
-            if pos.get('is_bank_pending'):
+            if pos.get('is_bank_pending') and pos.get('bank_state') == 'AUTHORIZATION_INPROCESS':
+                # 2026-12-08 owner decision: slip allocation is provisional, not cleared.
+                bank_states.add('SLIP_ALLOCATED_BANK_PENDING')
+                slip_allocated = True
+            elif pos.get('is_bank_pending'):
                 bank_states.add('BANK_PENDING')
                 inconsistent_bank.add(str(sale.get('sale')))
             elif pos.get('is_bank_cleared'):
@@ -317,6 +322,14 @@ def _receivables(doc, company, cutoff):
                 bank_states.add('UNKNOWN')
         # Canonical money service supplies all sums; no independent truth engine.
         inconsistent = str(sale.get('sale')) in inconsistent_bank
+        if inconsistent:
+            state = 'REVIEW_BANK_PENDING_ALLOCATION'
+        elif slip_allocated:
+            state = 'SLIP_ALLOCATED_BANK_PENDING'
+        elif sale.get('is_qualifying_debt') and sale.get('outstanding_receivable') is not None:
+            state = 'QUALIFYING'
+        else:
+            state = 'PENDING / UNKNOWN'
         rows.append(_row(row_type='SALE_RECEIVABLE',company=company,container=doc.name,sale=sale.get('sale'),
                          customer=sale.get('customer'),currency=sale.get('currency'),
                          gross_amount=sale.get('gross_commercial_amount'),
@@ -324,27 +337,32 @@ def _receivables(doc, company, cutoff):
                          noncash_adjustments=sale.get('adjustment_applied_amount'),
                          outstanding_amount=None if inconsistent else sale.get('outstanding_receivable'),
                          receipt_amount=None, bank_state='; '.join(sorted(bank_states)) if bank_states else 'NO_APPLIED_RECEIPT',
-                         state='REVIEW_BANK_PENDING_ALLOCATION' if inconsistent else ('QUALIFYING' if sale.get('is_qualifying_debt') and sale.get('outstanding_receivable') is not None else 'PENDING / UNKNOWN'),
+                         state=state,
                          source_references='; '.join(sorted({str(a['collection']) for a in sale.get('payment_allocations') or []})),
                          as_of=view.get('as_of')))
     if len(rows) > MAX_ROWS:
         _bad()
-    # Company-wide bank-pending records are displayed separately, NEVER allocated
-    # to the selected container or included in its outstanding reconciliation.
+    # Company-wide bank-pending records: only the UNALLOCATED remainder is shown here,
+    # never attributed to the selected container. Slip-allocated parts appear on Sales.
     pending = money.get_bank_pending_collections(company, as_of)
     if pending.get('company') != company:
         _deny()
+    shown_pending = False
     for coll in pending.get('collections') or []:
         if coll.get('company') != company or coll.get('is_bank_cleared') or not coll.get('is_bank_pending'):
             _deny()
         known = coll.get('amount_state') == 'KNOWN'
+        remainder = coll.get('unallocated_amount') if known else None
+        if remainder is not None and _number(remainder) == 0:
+            continue
+        shown_pending = True
         rows.append(_row(row_type='COMPANY_BANK_PENDING_UNATTRIBUTED', company=company,
                          container=doc.name, sale=None, customer=None, currency=coll.get('currency'),
                          gross_amount=None, applied_collections=None, noncash_adjustments=None,
-                         outstanding_amount=None, receipt_amount=coll.get('amount') if known else None,
+                         outstanding_amount=None, receipt_amount=remainder,
                          bank_state=coll.get('bank_state') or 'UNKNOWN', state='BANK_PENDING_NOT_CLEARED',
                          source_references=coll.get('name'), as_of=as_of))
-    if pending.get('collections'):
+    if shown_pending:
         warnings.append('Company-wide bank-pending receipts shown separately; no container or sale attribution is inferred.')
     for curr, outstanding in (view.get('outstanding_receivable_by_currency') or {}).items():
         rows.append(_row(row_type='CURRENCY_TOTAL',company=company,container=doc.name,sale=None,
@@ -360,7 +378,7 @@ def _receivables(doc, company, cutoff):
         _bad()
     if view.get('unresolved_pricing_sales_count'):
         warnings.append('Unresolved pricing: gross/outstanding totals UNKNOWN, not zero.')
-    warnings.append('Bank pending is never bank cleared; container-unapplied receipts are separate from sale allocation.')
+    warnings.append('Bank pending is never bank cleared; slip-allocated amounts are provisional until the bank clears them; container-unapplied receipts are separate from sale allocation.')
     warnings.append('No supplier costs, FX rates or profit calculations are included.')
     return rows, warnings
 
