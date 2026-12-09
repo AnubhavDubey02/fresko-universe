@@ -203,5 +203,43 @@ class TestSellingAgentChannel(unittest.TestCase):
             self._sale(sales_channel="SELLING_AGENT", customer="SNS", alias_resolution="SUPERSEDED"))}
         self.assertIn("ALIAS_CONFLICT", kinds)
 
+
+class TestRateSheetValidation(unittest.TestCase):
+    """A selling agent's rate sheet is validated before anything is written."""
+
+    def setUp(self):
+        self.service = _subject()
+        self.service._linked = lambda doctype, name: types.SimpleNamespace(name=name, company="SYN-CO")
+        self.service._locks = lambda company, containers=(): None
+        self.service._evidence = lambda name, container=None: "SYN-CO"
+        self.service._load = lambda doctype, name: self.fail("no Sale may be loaded for an invalid sheet")
+
+    def sheet(self, rows):
+        return self.service.propose_rate_sheet(container="SYN-CONT", evidence="SYN-EV",
+                                               source_event_id="sheet-1", reason="Agent rate sheet", rows=rows)
+
+    def test_empty_or_oversized_sheet_is_rejected(self):
+        for rows in ([], None, [{"sale": "S", "line_key": "L", "rate": "1"}] * (self.service.RATE_SHEET_MAX_ROWS + 1)):
+            with self.subTest(rows=type(rows)), self.assertRaises(ValidationError):
+                self.sheet(rows)
+
+    def test_unknown_fields_duplicates_and_bad_rates_are_rejected(self):
+        for rows in (
+            [{"sale": "S", "line_key": "L", "rate": "1", "price_state": "FINAL"}],
+            [{"sale": "S", "line_key": "L", "rate": "1"}, {"sale": "S", "line_key": "L", "rate": "2"}],
+            [{"sale": "S", "line_key": "L", "rate": "0"}],
+            [{"sale": "S", "line_key": "L", "rate": "12.345"}],
+            [{"sale": "S", "line_key": "L", "rate": None}],
+            [{"sale": "S", "line_key": "L", "rate": "1", "expected_version": 2},
+             {"sale": "S", "line_key": "M", "rate": "1", "expected_version": 3}],
+        ):
+            with self.subTest(rows=rows), self.assertRaises(ValidationError):
+                self.sheet(rows)
+
+    def test_reason_and_source_event_are_required(self):
+        with self.assertRaises(ValidationError):
+            self.service.propose_rate_sheet(container="SYN-CONT", evidence="SYN-EV", source_event_id="sheet-1",
+                                            reason=" ", rows=[{"sale": "S", "line_key": "L", "rate": "1"}])
+
 if __name__ == "__main__":
     unittest.main()

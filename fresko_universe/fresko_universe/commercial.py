@@ -54,6 +54,17 @@ def create_sale(*, company, container, sale_at, source_evidence, source_event_id
 
 
 @frappe.whitelist(methods=["POST"])
+def propose_rate_sheet(*, container, evidence, source_event_id, reason, rows):
+    if isinstance(rows, str):
+        rows = frappe.parse_json(rows)
+    if isinstance(rows, list):
+        for row in rows:
+            if isinstance(row, dict):
+                row["expected_version"] = _http_version(row.get("expected_version"), "maker")
+    return service.propose_rate_sheet(container=container, evidence=evidence, source_event_id=source_event_id, reason=reason, rows=rows)
+
+
+@frappe.whitelist(methods=["POST"])
 def propose_rate(sale_name, line_key, rate, evidence, source_event_id, reason, expected_version=None):
     expected_version = _http_version(expected_version, "maker")
     return service.propose_rate(sale_name=sale_name, line_key=line_key, rate=rate, evidence=evidence, source_event_id=source_event_id, reason=reason, expected_version=expected_version)
