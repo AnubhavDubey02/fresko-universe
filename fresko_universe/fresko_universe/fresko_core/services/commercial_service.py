@@ -32,7 +32,7 @@ PAYLOAD_VERSION = "commercial-v1"
 DECIMAL_RE = re.compile(r"^[+]?[0-9]+(?:\.[0-9]+)?$")
 LINE_INPUT = {"line_key", "item", "container_lot", "raw_lot_text", "lot_state", "qty", "uom", "qty_state", "price_state", "rate", "rate_basis", "bucket_key", "source_line_ref", "evidence"}
 OPERATIONAL = {
-    SALE: {"status", "movement_status", "alias_mapping", "customer", "alias_resolution", "verified_by", "verified_at", "approved_by", "approved_at", "superseded_by", "superseded_at", "rejection_reason", "version", "decision_history"},
+    SALE: {"status", "movement_status", "alias_mapping", "customer", "end_buyer", "alias_resolution", "verified_by", "verified_at", "approved_by", "approved_at", "superseded_by", "superseded_at", "rejection_reason", "version", "decision_history"},
     ALIAS: {"status", "verified_by", "verified_at", "approved_by", "approved_at", "superseded_by", "superseded_at", "active_alias_key", "version", "decision_history"},
     ALLOCATION: {"state", "verified_by", "verified_at", "approved_by", "approved_at", "reversed_by", "reversed_at", "superseded_by", "active_allocation_key", "version", "decision_history"},
 }
@@ -362,7 +362,7 @@ def _lines(lines, company, container):
     return normalized
 
 
-def _create_sale(*, company, container, sale_at, source_evidence, source_event_id, lines, raw_party_alias=None, party_state="UNKNOWN", currency="INR", deal=None, raw_movement_at=None, supersedes=None, correction_reason=None):
+def _create_sale(*, company, container, sale_at, source_evidence, source_event_id, lines, raw_party_alias=None, party_state="UNKNOWN", currency="INR", deal=None, raw_movement_at=None, sales_channel=None, selling_agent=None, supersedes=None, correction_reason=None):
     _actor("maker")
     _locks(company, [container])
     _evidence(source_evidence, container)
@@ -374,12 +374,40 @@ def _create_sale(*, company, container, sale_at, source_evidence, source_event_i
         _fail("Null raw party alias requires UNKNOWN party_state")
     if deal and _linked("Fresko Deal", deal).container != container:
         _fail("Deal belongs to another Container")
+    agent = _sales_channel(sales_channel, selling_agent)
     payload = {"company": company, "container": container, "sale_at": _time(sale_at, "sale_at"), "source_evidence": source_evidence, "source_event_id": _text(source_event_id, "source_event_id"), "raw_party_alias": raw_party_alias, "party_state": party_state, "currency": currency, "deal": deal, "raw_movement_at": _time(raw_movement_at, "raw_movement_at") if raw_movement_at else None, "lines": _lines(lines, company, container)}
+    if agent:
+        # Only agent sales carry channel keys, so DIRECT payload hashes stay unchanged.
+        payload.update(sales_channel="SELLING_AGENT", selling_agent=agent)
     if supersedes:
         payload.update(supersedes=supersedes, correction_reason=correction_reason)
     mapping = _approved_alias(company, raw_party_alias)
-    extras = {"naming_series": "SALE-.YYYY.-.", "status": "DRAFT", "movement_status": "UNKNOWN", "alias_resolution": "VERIFIED" if mapping else "UNKNOWN", "alias_mapping": mapping.name if mapping else None, "customer": mapping.proposed_customer if mapping else None, "prepared_by": frappe.session.user, "prepared_at": _now(), "as_of_recorded_at": _now()}
+    extras = {"naming_series": "SALE-.YYYY.-.", "status": "DRAFT", "movement_status": "UNKNOWN", "alias_resolution": "VERIFIED" if mapping else "UNKNOWN", "alias_mapping": mapping.name if mapping else None, "prepared_by": frappe.session.user, "prepared_at": _now(), "as_of_recorded_at": _now()}
+    if agent:
+        # 2026-12-08 owner decision: the selling agent is the debtor; the buyer is context.
+        extras.update(sales_channel="SELLING_AGENT", selling_agent=agent, customer=agent,
+                      end_buyer=mapping.proposed_customer if mapping else None)
+    else:
+        extras.update(sales_channel="DIRECT", customer=mapping.proposed_customer if mapping else None)
     return _insert(SALE, payload, _key(company, "sale", source_event_id), extras)
+
+
+def _sales_channel(sales_channel, selling_agent):
+    """Return the selling agent for an agent Sale, or None for a DIRECT Sale."""
+    channel = sales_channel or "DIRECT"
+    if channel not in {"DIRECT", "SELLING_AGENT"}:
+        _fail("Invalid sales_channel")
+    if channel == "DIRECT":
+        if selling_agent:
+            _fail("A DIRECT Sale cannot name a selling agent")
+        return None
+    agent = _text(selling_agent, "selling_agent")
+    _linked("Customer", agent)
+    return agent
+
+
+def _is_agent_sale(doc):
+    return doc.get("sales_channel") == "SELLING_AGENT"
 
 
 def _approved_alias(company, alias, scope="EXACT_COMPANY_V1"):
@@ -431,7 +459,9 @@ def verify_sale(sale_name, expected_version=None):
     if doc.status != "REVIEW_PENDING":
         _fail("Sale must be REVIEW_PENDING")
     mapping = _approved_alias(doc.company, doc.raw_party_alias)
-    if mapping:
+    if mapping and _is_agent_sale(doc):
+        doc.alias_mapping, doc.end_buyer, doc.alias_resolution = mapping.name, mapping.proposed_customer, "VERIFIED"
+    elif mapping:
         doc.alias_mapping, doc.customer, doc.alias_resolution = mapping.name, mapping.proposed_customer, "VERIFIED"
     doc.status, doc.verified_by, doc.verified_at = "VERIFIED", frappe.session.user, _now()
     _save(doc, "VERIFY", evidence=doc.source_evidence)
@@ -481,7 +511,7 @@ def supersede_sale(sale_name, *, source_event_id, reason, source_evidence, chang
     _evidence(source_evidence, doc.container)
     if isinstance(changes, str):
         changes = frappe.parse_json(changes)
-    allowed = {"sale_at", "raw_party_alias", "party_state", "currency", "deal", "raw_movement_at", "lines"}
+    allowed = {"sale_at", "raw_party_alias", "party_state", "currency", "deal", "raw_movement_at", "lines", "sales_channel", "selling_agent"}
     if not isinstance(changes, dict) or set(changes) - allowed:
         _fail("Unknown or immutable correction fields")
     payload = json.loads(doc.source_payload)
@@ -494,8 +524,8 @@ def supersede_sale(sale_name, *, source_event_id, reason, source_evidence, chang
     return _create_sale(**payload, supersedes=doc.name, correction_reason=reason)
 
 
-def create_sale(*, company, container, sale_at, source_evidence, source_event_id, lines, raw_party_alias=None, party_state="UNKNOWN", currency="INR", deal=None, raw_movement_at=None):
-    return _create_sale(company=company, container=container, sale_at=sale_at, source_evidence=source_evidence, source_event_id=source_event_id, lines=lines, raw_party_alias=raw_party_alias, party_state=party_state, currency=currency, deal=deal, raw_movement_at=raw_movement_at)
+def create_sale(*, company, container, sale_at, source_evidence, source_event_id, lines, raw_party_alias=None, party_state="UNKNOWN", currency="INR", deal=None, raw_movement_at=None, sales_channel=None, selling_agent=None):
+    return _create_sale(company=company, container=container, sale_at=sale_at, source_evidence=source_evidence, source_event_id=source_event_id, lines=lines, raw_party_alias=raw_party_alias, party_state=party_state, currency=currency, deal=deal, raw_movement_at=raw_movement_at, sales_channel=sales_channel, selling_agent=selling_agent)
 
 
 def _line(sale, key):
@@ -604,6 +634,13 @@ def approve_alias_mapping(mapping_name, expected_version=None):
         if sale.raw_party_alias != doc.raw_alias or sale.status in {"SUPERSEDED", "CANCELLED", "REJECTED"}:
             continue
         _access(sale)
+        if _is_agent_sale(sale):
+            # The agent stays the debtor: an end-buyer remap changes context only, so
+            # SNS payment allocations and the Sale approval are untouched.
+            if (prior and sale.alias_mapping == prior.name) or (not prior and not sale.alias_mapping):
+                sale.alias_mapping, sale.end_buyer, sale.alias_resolution = doc.name, doc.proposed_customer, "VERIFIED"
+                _save(sale, "END_BUYER_RESOLVE", reason=doc.reason if prior else None, evidence=doc.evidence)
+            continue
         if prior and sale.alias_mapping == prior.name:
             _reverse_sale_allocations(sale, doc.reason, doc.evidence)
             sale.alias_mapping, sale.customer, sale.alias_resolution = None, None, "SUPERSEDED"
@@ -888,7 +925,9 @@ def _pending_sale_conditions(sale):
     kinds = []
     if sale.party_state == "UNKNOWN" and not sale.customer:
         kinds.append(("PARTY_UNKNOWN", sale.name))
-    if not sale.alias_mapping:
+    # On an agent Sale the agent is the known debtor; an unresolved end buyer is
+    # context only and does not block reconciliation.
+    if not sale.alias_mapping and not _is_agent_sale(sale):
         kinds.append(("ALIAS_UNRESOLVED", sale.name))
     if sale.alias_resolution == "SUPERSEDED":
         kinds.append(("ALIAS_CONFLICT", sale.name))

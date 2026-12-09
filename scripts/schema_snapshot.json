@@ -448,6 +448,10 @@
      "fieldtype": "Long Text",
      "reqd": 1
     },
+    "end_buyer": {
+     "fieldtype": "Link",
+     "options": "Customer"
+    },
     "lines": {
      "fieldtype": "Table",
      "options": "Fresko Commercial Sale Line",
@@ -496,6 +500,14 @@
     "sale_at": {
      "fieldtype": "Datetime",
      "reqd": 1
+    },
+    "sales_channel": {
+     "fieldtype": "Select",
+     "options": "\nDIRECT\nSELLING_AGENT"
+    },
+    "selling_agent": {
+     "fieldtype": "Link",
+     "options": "Customer"
     },
     "source_event_id": {
      "fieldtype": "Data",
@@ -2447,7 +2459,8 @@
   "commercial_sale_ledger",
   "money_reconciliation_ledger",
   "unified_intake_drafts",
-  "unassigned_evidence_company"
+  "unassigned_evidence_company",
+  "sales_channel_selling_agent"
  ],
  "schema_sources": {
   "install.py": "7440fe0db2e91ecae3feea8097b055a0d7474fafefd45f506087e721bd81d509",

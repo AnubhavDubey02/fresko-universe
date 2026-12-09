@@ -123,3 +123,24 @@ accepted records and refresh through controlled reconciliation. Periodic Integri
 Seal coverage remains its prior physical/assertion scope; commercial audit is
 protected by the controlled controllers, not a new database-level integrity seal.
 No accounting, Collection/Payment Allocation, UI, WhatsApp, or deployment is added.
+
+## 2026-12-08 selling-agent channel (owner decision)
+
+See `docs/DECISIONS.md` 2026-12-08. A Sale now records `sales_channel`:
+
+- `DIRECT` (and an empty legacy value) keeps the existing behaviour. An approved
+  alias resolves the buyer into `customer`, who is the debtor.
+- `SELLING_AGENT` requires `selling_agent` (a Customer, for example SNS). On creation
+  the agent is written to `customer`, so the agent is the debtor; Payment Allocation
+  already takes its customer from the Sale. An approved alias resolves the agent's
+  buyer into `end_buyer` only. An unresolved end buyer opens no `ALIAS_UNRESOLVED`
+  blocker. An end-buyer remap updates `end_buyer` without reopening the Sale or
+  reversing payment allocations, and the remap is recorded in decision history.
+- Channel and agent are part of the source payload for agent Sales only, so
+  DIRECT payload hashes are unchanged. Both are immutable after creation. Change a
+  channel only by `supersede_sale` with `sales_channel` and `selling_agent` changes;
+  switching to DIRECT needs `selling_agent: null`.
+- Migration classifies no existing Sale and names no agent or end buyer (proof
+  `sales_channel_selling_agent`).
+- Commission is not modelled. If introduced later it is a reviewed
+  `COMMISSION_SETOFF` adjustment against the agent.
