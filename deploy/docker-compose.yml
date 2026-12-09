@@ -97,7 +97,15 @@ services:
 
   frontend:
     <<: *app
-    command: ["nginx-entrypoint.sh"]
+    # nginx serves /assets from this container's own view of sites/assets; link Fresko's
+    # public files there (wherever that folder really lives) before starting nginx.
+    entrypoint: ["bash", "-c"]
+    command:
+      - >
+        assets="$$(readlink -f sites/assets 2>/dev/null || echo sites/assets)";
+        mkdir -p "$$assets";
+        ln -sfn /home/frappe/frappe-bench/apps/fresko_universe/fresko_universe/public "$$assets/fresko_universe";
+        exec nginx-entrypoint.sh
     environment:
       BACKEND: backend:8000
       SOCKETIO: websocket:9000

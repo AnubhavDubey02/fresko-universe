@@ -66,7 +66,10 @@ jobs:
       - name: Show logs on failure
         if: failure()
         working-directory: deploy
-        run: docker compose --env-file .env logs --tail=150 || true
+        run: |
+          docker compose --env-file .env logs --tail=150 || true
+          echo "--- frontend assets view"
+          docker compose --env-file .env exec -T frontend bash -c 'readlink -f sites/assets; ls -la "$(readlink -f sites/assets)" | head -20; ls -la "$(readlink -f sites/assets)/fresko_universe/" | head; cat /etc/nginx/conf.d/*.conf 2>/dev/null | grep -n -A3 "location /assets"' || true
 
       - name: Publish multi-arch image (main only, after the boot test passed)
         if: github.event_name != 'pull_request'
