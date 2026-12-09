@@ -1,0 +1,77 @@
+name: Fresko image
+
+on:
+  pull_request:
+    paths: ["deploy/**", "fresko_universe/**", ".github/workflows/fresko-image.yml"]
+  push:
+    branches: [main]
+    paths: ["deploy/**", "fresko_universe/**", ".github/workflows/fresko-image.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+
+env:
+  IMAGE: ghcr.io/anubhavdubey02/fresko-universe
+
+jobs:
+  build-and-boot:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build the app context (same export as private benches)
+        run: |
+          set -euo pipefail
+          mkdir -p build
+          python3 scripts/export_deployment_app.py --repo . --commit "$(git rev-parse HEAD)" --output build/fresko_universe
+          cp deploy/Dockerfile build/Dockerfile
+
+      - name: Build image for the boot test
+        run: docker build -t fresko-universe:test build
+
+      - name: Boot the full stack exactly as a Mac would
+        working-directory: deploy
+        run: |
+          set -euo pipefail
+          chmod +x fresko.sh
+          FRESKO_SKIP_PULL=1 ./fresko.sh install-test fresko-universe:test
+
+      - name: Smoke-check the running site
+        run: |
+          set -euo pipefail
+          for i in $(seq 1 60); do
+            curl -fsS http://localhost:8080/api/method/ping >/dev/null && break
+            sleep 5
+          done
+          curl -fsS http://localhost:8080/api/method/ping | grep -q pong
+          curl -fsS -o /dev/null -w '%{http_code}\n' http://localhost:8080/login | grep -q 200
+          curl -fsS -o /dev/null http://localhost:8080/assets/fresko_universe/images/fresko-universal-logo.png
+          curl -fsS -o /dev/null http://localhost:8080/assets/fresko_universe/js/fresko_shell.js
+          cd deploy && docker compose --env-file .env exec -T backend bench --site fresko.localhost list-apps | tee /tmp/apps.txt
+          grep -q fresko_universe /tmp/apps.txt
+          docker compose --env-file .env exec -T backend bench --site fresko.localhost execute frappe.db.exists --args "['Page', 'fresko-today']" | grep -q fresko-today
+
+      - name: Backup works
+        working-directory: deploy
+        run: |
+          set -euo pipefail
+          FRESKO_BACKUP_DIR="$RUNNER_TEMP/backups" ./fresko.sh backup
+          ls -R "$RUNNER_TEMP/backups" | grep -q 'database.sql.gz'
+
+      - name: Show logs on failure
+        if: failure()
+        working-directory: deploy
+        run: docker compose --env-file .env logs --tail=150 || true
+
+      - name: Publish multi-arch image (main only, after the boot test passed)
+        if: github.event_name != 'pull_request'
+        run: |
+          set -euo pipefail
+          echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+          docker buildx create --use --name fresko
+          docker run --privileged --rm tonistiigi/binfmt --install arm64
+          docker buildx build --platform linux/amd64,linux/arm64 \
+            -t "$IMAGE:main" -t "$IMAGE:${GITHUB_SHA::12}" --push build
