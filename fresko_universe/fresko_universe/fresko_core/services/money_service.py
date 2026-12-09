@@ -1076,6 +1076,106 @@ def reverse_payment_allocation(allocation_name: str, reason: str, evidence: str,
     return _response(doc)
 
 
+# --- Oldest-first allocation proposal (owner decision 2026-12-08) ---
+
+OPEN_ALLOCATION_STATES = ("DRAFT", "REVIEW_PENDING", "VERIFIED")
+
+
+def _allocation_sum(field: str, value: str, states) -> Decimal:
+    # field is a fixed internal column name, never caller supplied.
+    marks = ",".join(["%s"] * len(states))
+    rows = frappe.db.sql(f"SELECT amount FROM `tab{ALLOCATION}` WHERE {field}=%s AND status IN ({marks}) FOR UPDATE",
+                         (value, *states), as_dict=True)
+    return sum((Decimal(r.amount) for r in rows), Decimal(0))
+
+
+def _oldest_first_plan(coll) -> dict[str, Any]:
+    if coll.status != "APPROVED" or coll.direction != "INFLOW" or coll.amount_state != "KNOWN":
+        _fail("Collection is not eligible for payment allocation")
+    if not _collection_eligible(coll):
+        _fail("BANK_PENDING_INELIGIBLE: Collection lacks eligible cleared bank receipt, slip or declared cash receipt")
+    debtor = coll.get("customer")
+    if not debtor:
+        _fail("DEBTOR_UNATTRIBUTED: attribute the Collection to its debtor by review first")
+    committed = _allocation_sum("collection", coll.name, ("APPROVED",) + OPEN_ALLOCATION_STATES)
+    available = Decimal(coll.amount) - committed
+    sales = frappe.db.sql(f"""SELECT s.name, s.container, s.sale_at, c.arrival_date FROM `tab{SALE}` s
+        JOIN `tabFresko Container` c ON c.name = s.container
+        WHERE s.company=%s AND s.customer=%s AND s.currency=%s AND s.status='APPROVED'""",
+        (coll.company, debtor, coll.currency), as_dict=True)
+    _locks(coll.company, [row.container for row in sales])
+    dated = sorted((r for r in sales if r.arrival_date), key=lambda r: (str(r.arrival_date), str(r.sale_at), r.name))
+    undated = sorted(r.name for r in sales if not r.arrival_date)
+    cutoff = str(_now())
+    remaining, allocations, stopped_at = available, [], None
+    for row in dated:
+        if remaining <= 0:
+            break
+        view = get_sale_receivable(row.name, cutoff)
+        if not view.get("exists"):
+            continue
+        if view.get("outstanding_receivable") is None:
+            # An older debt with unknown value stops the waterfall; nothing is skipped past it.
+            stopped_at = {"sale": row.name, "container": row.container, "reason": "OUTSTANDING_UNKNOWN"}
+            break
+        due = Decimal(view["outstanding_receivable"]) - _allocation_sum("sale", row.name, OPEN_ALLOCATION_STATES)
+        if due <= 0:
+            continue
+        amount = min(due, remaining)
+        allocations.append({"sale": row.name, "container": row.container, "arrival_date": str(row.arrival_date),
+                            "due_amount": format(due, ".2f"), "amount": format(amount, ".2f")})
+        remaining -= amount
+    return {"collection": coll.name, "company": coll.company, "debtor": debtor, "currency": coll.currency,
+            "bank_state": coll.bank_state, "provisional_slip": coll.bank_state == "AUTHORIZATION_INPROCESS",
+            "available_amount": format(available, ".2f"),
+            "proposed_amount": format(available - remaining, ".2f"),
+            "unallocated_remainder": format(remaining, ".2f"),
+            "allocations": allocations, "stopped_at": stopped_at, "undated_sales": undated,
+            "approval_required": True}
+
+
+def plan_oldest_first_allocation(collection: str) -> dict[str, Any]:
+    """Read-only oldest-container-first proposal for one attributed receipt."""
+    if not _roles() & {"Fresko Accounts", "Fresko Approver"}:
+        _fail("Access denied to money position", True)
+    return _oldest_first_plan(_load(COLLECTION, collection))
+
+
+def propose_oldest_first_allocation(*, collection: str, evidence: str, source_event_id: str) -> dict[str, Any]:
+    """Create the oldest-first plan as DRAFT allocations submitted for review.
+
+    Nothing is approved here: each allocation still needs a different verifier and
+    approver, and the collection and sale caps apply at approval.
+    """
+    _actor("maker")
+    source_event_id = _text(source_event_id, "source_event_id")
+    coll = _load(COLLECTION, collection)
+    prefix = source_event_id + ":"
+    existing = [r for r in frappe.db.sql(f"SELECT name, sale, amount, status, source_event_id FROM `tab{ALLOCATION}` WHERE collection=%s ORDER BY creation, name FOR UPDATE", (coll.name,), as_dict=True)
+                if (r.source_event_id or "").startswith(prefix)]
+    if existing:
+        return {"collection": coll.name, "source_event_id": source_event_id, "replayed": True, "approval_required": True,
+                "allocations": [{"allocation": r.name, "sale": r.sale, "amount": r.amount, "status": r.status} for r in existing]}
+    plan = _oldest_first_plan(coll)
+    created = []
+    savepoint = "oldest_first_" + frappe.generate_hash(length=8)
+    frappe.db.savepoint(savepoint)
+    try:
+        for item in plan["allocations"]:
+            result = propose_payment_allocation(collection=coll.name, allocation_type="SALE", amount=item["amount"],
+                                                currency=coll.currency, evidence=evidence,
+                                                source_event_id=prefix + item["sale"], sale=item["sale"])
+            result = submit_payment_allocation(result["name"])
+            created.append({"allocation": result["name"], "sale": item["sale"], "amount": item["amount"], "status": result["status"]})
+    except Exception:
+        frappe.db.rollback(save_point=savepoint)
+        raise
+    finally:
+        frappe.db.release_savepoint(savepoint)
+    return {**plan, "source_event_id": source_event_id, "replayed": False, "allocations": created,
+            "plan": plan["allocations"]}
+
+
 # --- Receivable Adjustment Mutators ---
 
 def propose_adjustment(

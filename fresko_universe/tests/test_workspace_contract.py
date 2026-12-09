@@ -206,6 +206,9 @@ class TestFacadeKeywordContracts(unittest.TestCase):
         for method, params in versioned_methods:
             self.assertEqual(signatures[method], params, f"Signature mismatch for {method}")
 
+        # Rate sheet: per-row expected_version is validated inside the facade.
+        self.assertEqual(signatures["propose_rate_sheet"], {"container", "evidence", "source_event_id", "reason", "rows"})
+
         # 3. projections
         self.assertEqual(signatures["get_container_reconciliation"], {"container", "as_of"})
         self.assertEqual(signatures["get_sale_as_of"], {"sale_name", "as_of"})

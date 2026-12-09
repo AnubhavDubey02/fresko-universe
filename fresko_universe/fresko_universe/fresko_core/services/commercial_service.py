@@ -568,6 +568,82 @@ def approve_rate(sale_name, expected_version=None):
     return approve_sale(sale_name, expected_version)
 
 
+RATE_SHEET_ROW_FIELDS = {"sale", "line_key", "rate", "expected_version"}
+RATE_SHEET_MAX_ROWS = 500
+
+
+def propose_rate_sheet(*, container, evidence, source_event_id, reason, rows):
+    """Propose one rate sheet (for example the selling agent's) for one Container.
+
+    Every row is validated before anything is written. Each Sale receives one
+    PROPOSED correction carrying all of its sheet rates and enters review; the
+    rates become FINAL only when Accounts verify and an Approver approves.
+    """
+    _actor("maker")
+    source_event_id = _text(source_event_id, "source_event_id")
+    reason = _text(reason, "reason")
+    if isinstance(rows, str):
+        rows = frappe.parse_json(rows)
+    if not isinstance(rows, list) or not rows or len(rows) > RATE_SHEET_MAX_ROWS:
+        _fail(f"Rate sheet requires 1 to {RATE_SHEET_MAX_ROWS} rows")
+    company = _linked("Fresko Container", container).company
+    _locks(company, [container])
+    _evidence(evidence, container)
+    by_sale, seen = {}, set()
+    for row in rows:
+        if not isinstance(row, dict) or set(row) - RATE_SHEET_ROW_FIELDS:
+            _fail("Unknown rate sheet row fields")
+        sale_name, line_key = _text(row.get("sale"), "sale"), _text(row.get("line_key"), "line_key")
+        if (sale_name, line_key) in seen:
+            _fail("Duplicate rate sheet row")
+        seen.add((sale_name, line_key))
+        entry = by_sale.setdefault(sale_name, {"expected_version": row.get("expected_version"), "rates": {}})
+        if row.get("expected_version") != entry["expected_version"]:
+            _fail("Rows for one Sale must carry one expected_version")
+        entry["rates"][line_key] = _decimal(row.get("rate"), "rate", 2, positive=True)
+    plans = []
+    for sale_name in sorted(by_sale):
+        sale = _load(SALE, sale_name)
+        if sale.container != container:
+            _fail("Rate sheet Sale belongs to another Container")
+        event = f"{source_event_id}:{sale_name}"
+        replaying = bool(frappe.db.exists(SALE, {"source_event_key": _key(company, "sale", event)}))
+        if not replaying:
+            if sale.status in {"SUPERSEDED", "CANCELLED", "REJECTED"} or sale.superseded_by:
+                _fail("Rate sheet Sale is no longer current")
+            _expected(sale, by_sale[sale_name]["expected_version"])
+        for line_key in by_sale[sale_name]["rates"]:
+            _line(sale, line_key)
+        plans.append((sale, event, replaying))
+    results = []
+    savepoint = "rate_sheet_" + frappe.generate_hash(length=8)
+    frappe.db.savepoint(savepoint)
+    try:
+        for sale, event, replaying in plans:
+            rates = by_sale[sale.name]["rates"]
+            lines = json.loads(sale.source_payload)["lines"]
+            for line in lines:
+                line.pop("amount", None)
+                if line["line_key"] in rates:
+                    line.update(rate=rates[line["line_key"]], price_state="PROPOSED",
+                                rate_basis="PRICE_BUCKET" if line.get("bucket_key") else "RATE_ASSERTION",
+                                evidence=evidence)
+            result = supersede_sale(sale.name, source_event_id=event, reason=reason,
+                                    source_evidence=sale.source_evidence, changes={"lines": lines},
+                                    expected_version=None if replaying else by_sale[sale.name]["expected_version"])
+            if result["status"] == "DRAFT":
+                result = submit_sale(result["name"])
+            results.append({"sale": sale.name, "rate_correction": result["name"], "status": result["status"],
+                            "line_keys": sorted(rates), "replayed": replaying})
+    except Exception:
+        frappe.db.rollback(save_point=savepoint)
+        raise
+    finally:
+        frappe.db.release_savepoint(savepoint)
+    return {"container": container, "evidence": evidence, "source_event_id": source_event_id,
+            "sales": results, "approval_required": True}
+
+
 def propose_alias_mapping(*, company, raw_alias, proposed_customer, evidence, source_event_id, normalization_scope="EXACT_COMPANY_V1", supersedes=None, reason=None):
     _actor("maker")
     _locks(company)
