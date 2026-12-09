@@ -224,6 +224,30 @@ Container the user may read. It is the cross-container version of
   Unreadable Containers are omitted, never estimated. At most 300 Containers per
   Company are read; beyond that the request fails closed.
 - The CSV export is recomputed server-side with the same formula-injection guard.
+## Sale sheet (`sale_sheet` report, owner workflow 2026-12-09)
+
+This is the per-container sheet Fresko shares with a debtor, for example SNS, to
+agree rates and quantities before asking for payment. It reads only
+`commercial.get_container_reconciliation`, the same source as the `sales` report.
+
+- `SALE_LINE` rows show the debtor, sales channel, end buyer, lot, count/size,
+  quantity, rate, amount and state. Lines are grouped by debtor, so an SNS agent
+  share and a direct bill (for example to another buyer) stay separate.
+- A line counts only when its Sale is APPROVED and the rate is FINAL. Otherwise its
+  state is one of:
+  - `RATES_PENDING` or `NOT_APPROVED`;
+  - `REVIEW_AMOUNT_MISMATCH`: the amount does not equal quantity × rate to the
+    paisa;
+  - `DEBTOR_UNKNOWN`.
+
+  Any such line makes its `DEBTOR_SUBTOTAL` and `CONTAINER_TOTAL` amounts UNKNOWN,
+  never zero. Quantities still add up when they are known.
+- Superseded, rejected and cancelled Sales are left out. A discrepancy the debtor
+  flags is fixed by a superseding Sale correction, and the sheet is then reissued.
+- Subtotal rows show the average rate (amount ÷ quantity) only when both are known
+  in a single unit.
+- The PDF shows a shorter column set (`pdf_columns`) with no internal record
+  identifiers. The screen and CSV keep the full columns and source references.
 ## Branded PDF exports (`report_pdf`)
 
 - `report_pdf.export_report_pdf(report, container, as_of)` and

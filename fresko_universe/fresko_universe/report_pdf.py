@@ -23,8 +23,9 @@ TITLES = {
     'receivables': 'Receivables',
     'debtor_statement': 'Debtor statement',
     'debtor_master': 'Debtor statement - all containers',
+    'sale_sheet': 'Sale sheet',
 }
-TOTAL_ROWS = {'TOTAL', 'CURRENCY_TOTAL', 'DEBTOR_TOTAL', 'DEBTOR_GRAND_TOTAL'}
+TOTAL_ROWS = {'TOTAL', 'CURRENCY_TOTAL', 'DEBTOR_TOTAL', 'DEBTOR_GRAND_TOTAL', 'DEBTOR_SUBTOTAL', 'CONTAINER_TOTAL'}
 FOOTNOTE = ('Read-only ledger report. UNKNOWN is not zero. CLEARED means covered on bank slips '
             '(bank pending); SETTLED means bank-cleared or cash-declared.')
 
@@ -51,13 +52,15 @@ def render_html(result, *, title, subject):
     logo = logo_data_uri()
     logo_img = f'<img class="logo" src="{logo}" alt="Fresko Universal"/>' if logo else ''
     watermark = f'<img class="watermark" src="{logo}" alt=""/>' if logo else ''
-    head = ''.join(f'<th>{esc(c.replace("_", " "))}</th>' for c in result['columns'])
+    # A report may name a shorter, shareable column set; it must be a subset of its columns.
+    columns = [c for c in result.get('pdf_columns') or result['columns'] if c in result['columns']]
+    head = ''.join(f'<th>{esc(c.replace("_", " "))}</th>' for c in columns)
     body = []
     for row in result['rows']:
         cls = ' class="total"' if row.get('row_type') in TOTAL_ROWS else ''
         cells = ''.join(
             f'<td class="unknown">UNKNOWN</td>' if row.get(c) in (None, '') else f'<td>{esc(_cell(row.get(c)))}</td>'
-            for c in result['columns'])
+            for c in columns)
         body.append(f'<tr{cls}>{cells}</tr>')
     warnings = ''.join(f'<li>{esc(str(w))}</li>' for w in result.get('warnings') or [])
     return f"""<!DOCTYPE html><html><head><meta charset="utf-8"/><style>

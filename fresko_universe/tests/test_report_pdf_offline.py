@@ -109,6 +109,19 @@ class ReportPdfOfflineTest(unittest.TestCase):
         self.assertEqual(out['filename'], 'fresko_debtor_master_SNS___Agent.pdf')
         self.assertIn('Debtor SNS / Agent', self.markup())
 
+    def test_pdf_columns_narrow_the_shared_sheet_and_cannot_add_fields(self):
+        self.result['report'] = 'sale_sheet'
+        self.result['columns'] = ['row_type', 'debtor', 'sale', 'outstanding_amount']
+        self.result['rows'][1]['row_type'] = 'DEBTOR_SUBTOTAL'
+        self.result['rows'][0]['sale'] = 'SYN-INTERNAL-ID'
+        self.result['pdf_columns'] = ['row_type', 'debtor', 'outstanding_amount', 'secret_field']
+        self.m.export_report_pdf('sale_sheet', 'SYN-CONT')
+        markup = self.markup()
+        self.assertIn('<h1>Sale sheet</h1>', markup)
+        self.assertNotIn('SYN-INTERNAL-ID', markup)
+        self.assertNotIn('secret', markup)
+        self.assertIn('<tr class="total">', markup)
+
 
 if __name__ == '__main__':
     unittest.main()

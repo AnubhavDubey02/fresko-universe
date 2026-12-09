@@ -14,7 +14,7 @@ from io import StringIO
 
 import frappe
 
-REPORTS = frozenset({'container_stock', 'sales', 'receivables', 'debtor_statement'})
+REPORTS = frozenset({'container_stock', 'sales', 'receivables', 'debtor_statement', 'sale_sheet'})
 READ_ROLES = frozenset({'Fresko Accounts', 'Fresko Approver', 'System Manager'})
 MAX_ROWS = 1200
 MAX_EXPORT_BYTES = 500_000
@@ -40,6 +40,14 @@ COLUMNS = {
         'cash_received_amount', 'noncash_adjustments', 'outstanding_amount',
         'statement_state', 'source_references', 'as_of',
     ),
+    'sale_sheet': (
+        'row_type', 'company', 'container', 'debtor', 'sales_channel', 'end_buyer', 'sale', 'line_key',
+        'lot', 'count_size', 'uom', 'qty', 'rate', 'amount', 'currency', 'state', 'source_references', 'as_of',
+    ),
+}
+# The shareable Sale Sheet PDF leaves out internal identifiers.
+PDF_COLUMNS = {
+    'sale_sheet': ('row_type', 'debtor', 'end_buyer', 'lot', 'count_size', 'qty', 'uom', 'rate', 'amount', 'state'),
 }
 
 
@@ -284,6 +292,115 @@ def _sales(doc, company, cutoff):
         warnings.append('Some sales, quantities, rates or buyer mappings remain PENDING/UNKNOWN.')
     warnings.append('Only APPROVED sale lines with FINAL rates count as final commercial values; physical Outward is separate.')
     return rows, warnings
+
+
+_SHEET_CLOSED = {'SUPERSEDED', 'REJECTED', 'CANCELLED'}
+
+
+def _sale_sheet(doc, company, cutoff):
+    """Container sale sheet to share with a debtor (for example SNS): lot/count, qty, rate, amount.
+
+    Lines are grouped by debtor so an agent share and direct bills stay separate.
+    A line counts only when its Sale is APPROVED with a FINAL rate; anything else
+    makes the debtor subtotal UNKNOWN, never zero. Amounts are not re-priced.
+    """
+    from fresko_universe import commercial
+    lots = {row.name: row for row in doc.lots if getattr(row, 'name', None)}
+    view = commercial.get_container_reconciliation(doc.name, cutoff.isoformat(sep=' ') if cutoff else None)
+    if view.get('view_scope') != 'INTERNAL' or view.get('container') != doc.name:
+        _deny()
+    as_of = view['as_of']
+    groups, warnings = {}, []
+    for sale in view['sales']:
+        if sale.get('company') != company or sale.get('container') != doc.name:
+            _deny()
+        status = sale.get('status')
+        if status in _SHEET_CLOSED:
+            continue
+        debtor, currency = sale.get('customer') or 'UNKNOWN', sale.get('currency')
+        group = groups.setdefault((debtor, currency), {'lines': [], 'unknown': False, 'qty': {}, 'amount': Decimal('0'),
+                                                       'states': set(), 'sales': set()})
+        group['sales'].add(str(sale['name']))
+        for line in sale.get('lines') or []:
+            lot = lots.get(line.get('container_lot')) if line.get('lot_state') == 'KNOWN' else None
+            qty = rate = amount = None
+            state = 'FINAL'
+            try:
+                if line.get('qty_state') == 'KNOWN' and line.get('qty') is not None:
+                    qty = _number(line['qty'])
+                if status != 'APPROVED':
+                    state = 'NOT_APPROVED'
+                elif line.get('price_state') != 'FINAL' or line.get('amount') is None or line.get('rate') is None:
+                    state = 'RATES_PENDING'
+                else:
+                    rate, amount = _number(line['rate'], 'rate'), _number(line['amount'], 'sale amount')
+                    if qty is None or (qty * rate).quantize(Decimal('0.01')) != amount.quantize(Decimal('0.01')):
+                        state, amount = 'REVIEW_AMOUNT_MISMATCH', None
+            except ValueError:
+                state, qty, rate, amount = 'REVIEW_INVALID_VALUE', None, None, None
+            if debtor == 'UNKNOWN' and state == 'FINAL':
+                state = 'DEBTOR_UNKNOWN'
+            group['states'].add(state)
+            if state != 'FINAL':
+                group['unknown'] = True
+            else:
+                group['amount'] += amount
+            uom = line.get('uom')
+            if qty is None:
+                group['qty'][uom] = None
+            elif group['qty'].get(uom, Decimal('0')) is not None:
+                group['qty'][uom] = group['qty'].get(uom, Decimal('0')) + qty
+            group['lines'].append(_row(
+                row_type='SALE_LINE', company=company, container=doc.name, debtor=debtor,
+                sales_channel=sale.get('sales_channel') or None, end_buyer=sale.get('end_buyer') or None,
+                sale=sale['name'], line_key=line.get('line_key'), lot=lot.lot_no if lot else None,
+                count_size=getattr(lot, 'count_size', None) if lot else None, uom=uom, qty=qty,
+                rate=rate if state == 'FINAL' else None, amount=_money(amount) if state == 'FINAL' else None,
+                currency=currency, state=state, source_references=sale.get('source_evidence'), as_of=as_of))
+    rows, totals = [], {}
+    for (debtor, currency), group in sorted(groups.items(), key=lambda g: (g[0][0] == 'UNKNOWN', str(g[0][0]), str(g[0][1]))):
+        group['lines'].sort(key=lambda r: (str(r['lot'] or ''), -Decimal(r['rate']) if r['rate'] is not None else Decimal('0'),
+                                           str(r['sale']), str(r['line_key'])))
+        rows.extend(group['lines'])
+        rows.append(_sheet_total('DEBTOR_SUBTOTAL', company, doc.name, debtor, currency, group, as_of,
+                                 '; '.join(sorted(group['sales']))))
+        total = totals.setdefault(currency, {'unknown': False, 'qty': {}, 'amount': Decimal('0'), 'states': set()})
+        total['unknown'] |= group['unknown']
+        total['amount'] += group['amount']
+        total['states'] |= group['states']
+        for uom, qty in group['qty'].items():
+            prior = total['qty'].get(uom, Decimal('0'))
+            total['qty'][uom] = None if qty is None or prior is None else prior + qty
+    for currency, total in sorted(totals.items(), key=lambda t: str(t[0])):
+        rows.append(_sheet_total('CONTAINER_TOTAL', company, doc.name, None, currency, total, as_of, None))
+    if not rows:
+        rows.append(_row(row_type='NO_SALES', company=company, container=doc.name, debtor=None, sales_channel=None,
+                         end_buyer=None, sale=None, line_key=None, lot=None, count_size=None, uom=None, qty=None,
+                         rate=None, amount=None, currency=None, state='NO_SALES', source_references=None, as_of=as_of))
+    if len(rows) > MAX_ROWS:
+        _bad()
+    states = {r['state'] for r in rows if r['row_type'] == 'SALE_LINE'}
+    if 'RATES_PENDING' in states:
+        warnings.append('Rates pending: amounts and totals stay UNKNOWN until rates are approved, never zero.')
+    if 'NOT_APPROVED' in states:
+        warnings.append('Some sales are not approved yet; their debtor total stays UNKNOWN until approval.')
+    if states & {'REVIEW_AMOUNT_MISMATCH', 'REVIEW_INVALID_VALUE'}:
+        warnings.append('A line amount does not equal quantity x rate: that total is UNKNOWN; correct the sale by supersession.')
+    warnings.append('Average rate is total amount / total quantity, shown only when both are known in one unit.')
+    return rows, warnings
+
+
+def _sheet_total(row_type, company, container, debtor, currency, group, as_of, refs):
+    qty_by_uom = group['qty']
+    uom = next(iter(qty_by_uom)) if len(qty_by_uom) == 1 else None
+    qty = qty_by_uom.get(uom) if uom is not None else None
+    amount = None if group['unknown'] else group['amount']
+    average = (amount / qty).quantize(Decimal('0.01')) if amount is not None and qty else None
+    states = group['states'] - {'FINAL'}
+    state = 'FINAL' if not states else sorted(states)[0]
+    return _row(row_type=row_type, company=company, container=container, debtor=debtor, sales_channel=None,
+                end_buyer=None, sale=None, line_key=None, lot=None, count_size=None, uom=uom, qty=qty,
+                rate=average, amount=_money(amount), currency=currency, state=state, source_references=refs, as_of=as_of)
 
 
 def _receivables(doc, company, cutoff):
@@ -551,16 +668,22 @@ def execute_report(report: str, container: str, as_of: str | None = None):
         rows, warnings = _sales(doc, company, cutoff)
     elif report == 'debtor_statement':
         rows, warnings = _debtor_statement(doc, company, cutoff)
+    elif report == 'sale_sheet':
+        rows, warnings = _sale_sheet(doc, company, cutoff)
     else:
         rows, warnings = _receivables(doc, company, cutoff)
-    return {'report': report, 'company': company, 'container': doc.name,
-            'container_no': doc.container_no, 'as_of': cutoff.isoformat(sep=' ') if cutoff else 'LIVE',
-            'columns': list(COLUMNS[report]), 'rows': rows, 'warnings': warnings,
-            'read_only': True, 'status': 'COMPLETE_WITH_LIMITATIONS' if warnings else 'COMPLETE',
-            'source_authority': {'container_stock': 'Fresko Physical posted Outward + Container',
-                                 'sales': 'Fresko Commercial reconciliation',
-                                 'receivables': 'Fresko Money receivable/collection position',
-                                 'debtor_statement': 'Fresko Money receivable/collection position by debtor'}[report]}
+    result = {'report': report, 'company': company, 'container': doc.name,
+              'container_no': doc.container_no, 'as_of': cutoff.isoformat(sep=' ') if cutoff else 'LIVE',
+              'columns': list(COLUMNS[report]), 'rows': rows, 'warnings': warnings,
+              'read_only': True, 'status': 'COMPLETE_WITH_LIMITATIONS' if warnings else 'COMPLETE',
+              'source_authority': {'container_stock': 'Fresko Physical posted Outward + Container',
+                                   'sales': 'Fresko Commercial reconciliation',
+                                   'receivables': 'Fresko Money receivable/collection position',
+                                   'debtor_statement': 'Fresko Money receivable/collection position by debtor',
+                                   'sale_sheet': 'Fresko Commercial approved sale lines by debtor'}[report]}
+    if report in PDF_COLUMNS:
+        result['pdf_columns'] = list(PDF_COLUMNS[report])
+    return result
 
 
 def _csv_value(value):
