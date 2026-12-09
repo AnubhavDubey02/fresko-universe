@@ -579,6 +579,10 @@ def _csv_value(value):
 def export_report_csv(report: str, container: str, as_of: str | None = None):
     """Authorized export recomputes server-side; caller never supplies report rows."""
     result = execute_report(report, container, as_of)
+    return _csv_file(result, report, container)
+
+
+def _csv_file(result, report, identity):
     output = StringIO(newline='')
     writer = csv.writer(output, lineterminator='\r\n')
     writer.writerow(result['columns'])
@@ -587,7 +591,112 @@ def export_report_csv(report: str, container: str, as_of: str | None = None):
     data = output.getvalue()
     if len(data.encode('utf-8-sig')) > MAX_EXPORT_BYTES:
         _bad()
-    filename_id = re.sub(r'[^A-Za-z0-9_.-]', '_', container)
+    filename_id = re.sub(r'[^A-Za-z0-9_.-]', '_', identity)
     return {'filename': f"fresko_{report}_{filename_id}.csv",
             'mime_type': 'text/csv;charset=utf-8', 'content': '\ufeff' + data,
             'as_of': result['as_of'], 'rows': len(result['rows']), 'read_only': True}
+
+
+MAX_MASTER_CONTAINERS = 300
+MASTER_COLUMNS = (
+    'row_type', 'company', 'debtor', 'container', 'container_no', 'arrival_date', 'currency',
+    'gross_amount', 'rates_pending_lines', 'slip_allocated_amount', 'bank_settled_amount',
+    'cash_received_amount', 'noncash_adjustments', 'outstanding_amount', 'statement_state',
+    'source_references', 'as_of',
+)
+_MASTER_SUMS = ('gross_amount', 'slip_allocated_amount', 'bank_settled_amount', 'cash_received_amount',
+                'noncash_adjustments', 'outstanding_amount')
+
+
+def _debtor_master(debtor, company, user, cutoff):
+    """One debtor across every accessible Container, oldest arrival first.
+
+    Each Container row is that Container's canonical DEBTOR_TOTAL; the grand total
+    only sums those rows and turns UNKNOWN if any Container is unknown.
+    """
+    listed = frappe.get_list('Fresko Container', filters={'company': company},
+                             fields=['name', 'container_no', 'arrival_date'],
+                             limit_page_length=MAX_MASTER_CONTAINERS + 1, order_by='name asc')
+    if len(listed) > MAX_MASTER_CONTAINERS:
+        _bad()
+    containers = []
+    for entry in listed:
+        try:
+            doc = _container(entry.name, user, company)
+        except (frappe.PermissionError, frappe.DoesNotExistError):
+            continue
+        containers.append((getattr(entry, 'arrival_date', None), doc))
+    containers.sort(key=lambda c: (c[0] is None, str(c[0] or ''), c[1].name))
+    rows, warnings, grand, as_of = [], [], {}, None
+    undated = False
+    for arrival, doc in containers:
+        statement, _ = _debtor_statement(doc, company, cutoff)
+        for line in statement:
+            if line['row_type'] != 'DEBTOR_TOTAL' or line['debtor'] != debtor:
+                continue
+            as_of = line['as_of']
+            undated |= arrival is None
+            rows.append(_row(row_type='CONTAINER', company=company, debtor=debtor, container=doc.name,
+                             container_no=doc.container_no, arrival_date=str(arrival) if arrival else None,
+                             **{k: line.get(k) for k in MASTER_COLUMNS if k in line and k not in
+                                ('row_type', 'company', 'debtor', 'container', 'container_no', 'arrival_date')}))
+            total = grand.setdefault(line['currency'], {'sums': {k: Decimal('0') for k in _MASTER_SUMS},
+                                                         'unknown': set(), 'states': set(), 'pending': 0, 'containers': []})
+            total['states'].add(line['statement_state'])
+            total['pending'] += int(line.get('rates_pending_lines') or 0)
+            total['containers'].append(doc.name)
+            for key in _MASTER_SUMS:
+                if line.get(key) is None:
+                    total['unknown'].add(key)
+                else:
+                    total['sums'][key] += _number(line[key], 'amount')
+    for currency, total in sorted(grand.items(), key=lambda g: str(g[0])):
+        sums = {k: None if k in total['unknown'] else _money(v) for k, v in total['sums'].items()}
+        states = total['states']
+        applied = sum((total['sums'][k] for k in ('slip_allocated_amount', 'bank_settled_amount',
+                                                    'cash_received_amount', 'noncash_adjustments')), Decimal('0'))
+        unknown = bool(total['unknown'] & {'gross_amount', 'outstanding_amount'})
+        state = _statement_state(review='REVIEW_LEDGER_INCONSISTENT' in states, debtor=debtor,
+                                 approved='SALE_NOT_APPROVED' not in states,
+                                 outstanding=None if unknown else total['sums']['outstanding_amount'],
+                                 gross=None if unknown else total['sums']['gross_amount'],
+                                 applied=applied, slip=total['sums']['slip_allocated_amount'])
+        rows.append(_row(row_type='DEBTOR_GRAND_TOTAL', company=company, debtor=debtor, container=None,
+                         container_no=None, arrival_date=None, currency=currency,
+                         rates_pending_lines=total['pending'], statement_state=state,
+                         source_references='; '.join(total['containers']), as_of=as_of, **sums))
+    if not rows:
+        rows.append(_row(row_type='NO_SALES', company=company, debtor=debtor, container=None, container_no=None,
+                         arrival_date=None, currency=None, gross_amount=None, rates_pending_lines=None,
+                         slip_allocated_amount=None, bank_settled_amount=None, cash_received_amount=None,
+                         noncash_adjustments=None, outstanding_amount=None, statement_state='NO_SALES',
+                         source_references=None, as_of=cutoff.isoformat(sep=' ') if cutoff else None))
+    if len(rows) > MAX_ROWS:
+        _bad()
+    if any(r['row_type'] == 'DEBTOR_GRAND_TOTAL' and r['outstanding_amount'] is None for r in rows):
+        warnings.append('At least one Container is unknown (for example rates pending): the grand total is UNKNOWN, never zero.')
+    if undated:
+        warnings.append('Containers without an arrival date are listed last.')
+    warnings.append('Each Container row is that Container debtor statement total; CLEARED means covered on slips, SETTLED bank-cleared.')
+    warnings.append('Only Containers this user may read are included; container-unapplied receipts reduce no debtor balance.')
+    return rows, warnings
+
+
+@frappe.whitelist()
+def execute_debtor_master(debtor: str, as_of: str | None = None):
+    """Read-only statement for one debtor (for example SNS) across all Containers."""
+    if type(debtor) is not str or not debtor.strip() or len(debtor) > 140:
+        _bad()
+    cutoff = _cutoff(as_of)
+    user, company = _principal()
+    rows, warnings = _debtor_master(debtor, company, user, cutoff)
+    return {'report': 'debtor_master', 'company': company, 'debtor': debtor,
+            'as_of': cutoff.isoformat(sep=' ') if cutoff else 'LIVE',
+            'columns': list(MASTER_COLUMNS), 'rows': rows, 'warnings': warnings, 'read_only': True,
+            'status': 'COMPLETE_WITH_LIMITATIONS' if warnings else 'COMPLETE',
+            'source_authority': 'Fresko Money receivable/collection position by debtor across Containers'}
+
+
+@frappe.whitelist()
+def export_debtor_master_csv(debtor: str, as_of: str | None = None):
+    return _csv_file(execute_debtor_master(debtor, as_of), 'debtor_master', debtor)

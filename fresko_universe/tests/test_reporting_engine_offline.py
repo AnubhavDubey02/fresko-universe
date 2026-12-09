@@ -92,6 +92,9 @@ class Scene:
                        'operating_basis':'OPERATING_INWARD','operating_assertion':'SYN-INWARD-ASSERTION',
                        'reconciliation_status':'MATCH'}
         self.fr=None
+        self.arrival=None
+        self.extra_containers={}
+        self.extra_views={}
         self.db=FakeDB(self)
 
     def modules(self):
@@ -108,10 +111,11 @@ class Scene:
         def get_doc(doctype,name):
             me.calls.append(('get_doc',doctype,name))
             if doctype=='Fresko Container' and name=='SYN-CONT-1':return me.container
+            if doctype=='Fresko Container' and name in me.extra_containers:return me.extra_containers[name]
             raise f.DoesNotExistError('No such document')
         f.get_doc=get_doc
         f.has_permission=lambda doctype,doc,ptype=None,user=None:me.company_allowed if doctype=='Company' else me.container_allowed
-        f.get_list=lambda doctype,**kw:[item(name='SYN-CONT-1',container_no='SYNX1234567')]
+        f.get_list=lambda doctype,**kw:[item(name='SYN-CONT-1',container_no='SYNX1234567',arrival_date=me.arrival)]+[item(name=c.name,container_no=c.container_no,arrival_date=c.arrival_date) for c in me.extra_containers.values()]
         root=types.ModuleType('fresko_universe');root.__path__=[]
         core=types.ModuleType('fresko_universe.fresko_core');core.__path__=[]
         physical=types.ModuleType('fresko_universe.fresko_core.physical')
@@ -130,7 +134,7 @@ class Scene:
         commercial.get_container_reconciliation=sales
         money=types.ModuleType('fresko_universe.money')
         def get_cont(name,as_of=None):
-            me.calls.append(('money',name,as_of));return me.money_view
+            me.calls.append(('money',name,as_of));return me.extra_views.get(name,me.money_view)
         def pos(name,as_of=None):
             me.calls.append(('position',name,as_of));return me.positions[name]
         money.get_container_receivable=get_cont
@@ -420,5 +424,63 @@ class DebtorStatementTest(unittest.TestCase):
         rows=list(csv.DictReader(io.StringIO(out['content'].lstrip('\ufeff'))))
         self.assertEqual(rows[0]['statement_state'],'BALANCE_DUE')
         self.assertTrue(any(r['outstanding_amount']=='UNKNOWN' for r in rows))
+
+class DebtorMasterTest(unittest.TestCase):
+    """One debtor across all accessible Containers, oldest arrival first."""
+    def setUp(self):
+        RealSourceReportingTest.setUp(self)
+        for sale in self.scene.money_view['sales']:
+            sale['commercial_status']='APPROVED'
+        self.scene.money_view['sales'][1]['customer']='SYN-OTHER'
+        self.scene.arrival='2026-09-10'
+    def add_container(self,name,arrival,*,gross='5000.00',outstanding='5000.00',allocations=None):
+        self.scene.extra_containers[name]=item(name=name,company='SYN-COMPANY-A',container_no=name+'-NO',arrival_date=arrival,lots=[])
+        self.scene.extra_views[name]={'container':name,'company':'SYN-COMPANY-A','as_of':'2026-09-25 23:59:59',
+            'sales':[{'sale':name+'-SALE','customer':'SYN-CUST-1','currency':'INR','company':'SYN-COMPANY-A','container':name,
+                      'gross_commercial_amount':gross,'cash_applied_amount':'0.00','adjustment_applied_amount':'0.00',
+                      'outstanding_receivable':outstanding,'is_qualifying_debt':True,'commercial_status':'APPROVED',
+                      'pending_amount_line_count':0 if gross is not None else 1,'payment_allocations':allocations or []}]}
+    def master(self,debtor='SYN-CUST-1'):return self.m.execute_debtor_master(debtor)
+    def test_containers_oldest_first_with_grand_total(self):
+        self.add_container('SYN-CONT-0','2026-08-01')
+        result=self.master()
+        self.assertTrue(result['read_only'])
+        rows=result['rows']
+        self.assertEqual([r['container'] for r in rows if r['row_type']=='CONTAINER'],['SYN-CONT-0','SYN-CONT-1'])
+        grand=rows[-1]
+        self.assertEqual(grand['row_type'],'DEBTOR_GRAND_TOTAL')
+        self.assertEqual(grand['gross_amount'],'37000.00');self.assertEqual(grand['outstanding_amount'],'23000.00')
+        self.assertEqual(grand['bank_settled_amount'],'12000.00');self.assertEqual(grand['statement_state'],'BALANCE_DUE')
+    def test_other_debtors_are_excluded(self):
+        rows=self.master()['rows']
+        self.assertTrue(all(r['debtor']=='SYN-CUST-1' for r in rows))
+        self.assertEqual([r['row_type'] for r in self.master('SYN-NOBODY')['rows']],['NO_SALES'])
+    def test_any_unknown_container_makes_grand_total_unknown(self):
+        self.add_container('SYN-CONT-0','2026-08-01',gross=None,outstanding=None)
+        result=self.master()
+        grand=result['rows'][-1]
+        self.assertIsNone(grand['outstanding_amount']);self.assertIsNone(grand['gross_amount'])
+        self.assertEqual(grand['statement_state'],'RATES_PENDING')
+        self.assertTrue(any('UNKNOWN, never zero' in w for w in result['warnings']))
+    def test_undated_containers_are_listed_last(self):
+        self.add_container('SYN-CONT-A',None)
+        rows=self.master()['rows']
+        self.assertEqual([r['container'] for r in rows if r['row_type']=='CONTAINER'][-1],'SYN-CONT-A')
+    def test_unreadable_container_is_omitted_not_guessed(self):
+        self.add_container('SYN-CONT-0','2026-08-01')
+        self.scene.extra_containers['SYN-CONT-0'].company='SYN-COMPANY-B'
+        rows=self.master()['rows']
+        self.assertNotIn('SYN-CONT-0',[r['container'] for r in rows])
+    def test_invalid_debtor_rejected_and_supplier_denied(self):
+        for debtor in ('',' ',None,'x'*141):
+            with self.subTest(debtor=debtor),self.assertRaises(self.f.ValidationError):self.master(debtor)
+        self.scene.roles={'Fresko Accounts','Fresko Supplier Viewer'}
+        with self.assertRaises(self.f.PermissionError):self.master()
+    def test_master_csv_is_recomputed_and_formula_safe(self):
+        out=self.m.export_debtor_master_csv('SYN-CUST-1')
+        self.assertTrue(out['filename'].startswith('fresko_debtor_master_'))
+        rows=list(csv.DictReader(io.StringIO(out['content'].lstrip('\ufeff'))))
+        self.assertEqual(rows[-1]['row_type'],'DEBTOR_GRAND_TOTAL')
+        self.assertEqual(rows[-1]['outstanding_amount'],'18000.00')
 
 if __name__=='__main__':unittest.main()
