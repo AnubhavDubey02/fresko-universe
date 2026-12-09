@@ -159,3 +159,28 @@ See `docs/DECISIONS.md` 2026-12-08.
 - A failed slip must reverse its provisional allocation through the existing
   reviewed `reverse_payment_allocation` path. Nothing is cleared, settled or reversed
   automatically.
+## Debtor container statement (`debtor_statement` report)
+
+A read-only report on `reporting_engine.execute_report`, also exported as CSV. It
+reproduces the owner's per-container SNS statement from canonical Money reads only:
+`get_container_receivable` and `get_collection_position`. It does no independent
+arithmetic beyond summing those projections per debtor and currency.
+
+- `SALE` rows show `debtor`, gross, rate-pending lines, `slip_allocated_amount`
+  (AUTHORIZATION_INPROCESS, bank pending), `bank_settled_amount`,
+  `cash_received_amount`, non-cash adjustments, outstanding and `statement_state`.
+- `DEBTOR_TOTAL` rows sum the Sales of one debtor in the container. For SNS
+  selling-agent Sales the debtor is SNS.
+- `statement_state` values:
+  - `RATES_PENDING`: amounts are UNKNOWN, never zero.
+  - `FULL_PENDING`: nothing applied yet.
+  - `BALANCE_DUE`: partly paid.
+  - `CLEARED`: fully covered with at least one bank-pending slip.
+  - `SETTLED`: fully bank-cleared or cash-declared.
+  - Fail-closed states: `DEBTOR_UNKNOWN`, `SALE_NOT_APPROVED` and
+    `REVIEW_LEDGER_INCONSISTENT`. The last covers an unclassified receipt, a
+    non-InProcess pending receipt, or an allocation sum that disagrees with the
+    canonical applied amount; its outstanding is UNKNOWN.
+- Container-unapplied receipts are listed separately and reduce no debtor balance.
+- Receipts are attributed only through approved allocations. No amount or date
+  matching is inferred.

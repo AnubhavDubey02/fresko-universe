@@ -287,7 +287,7 @@ class RealSourceReportingTest(unittest.TestCase):
         for as_of in ('', '2026-02-30','tomorrow','2026/09/20','2026-09-20T25:00:00',123):
             with self.subTest(as_of=as_of),self.assertRaises(self.f.ValidationError):self.report(as_of=as_of)
     def test_no_mutation_services_called(self):
-        for name in ('container_stock','sales','receivables'):self.report(name)
+        for name in ('container_stock','sales','receivables','debtor_statement'):self.report(name)
         self.assertTrue(all(item[0] in {'get_doc','physical_snapshot','quantity_projection','commercial','money','position','bank_pending'} for item in self.scene.calls))
     def test_export_recomputes_canonical_read(self):
         file=self.m.export_report_csv('container_stock','SYN-CONT-1')
@@ -340,5 +340,85 @@ class RealSourceReportingTest(unittest.TestCase):
     def test_max_rows_fail_closed(self):
         self.scene.movements=[self.scene.movements[0]]*1201
         with self.assertRaises(self.f.ValidationError):self.report()
+
+class DebtorStatementTest(unittest.TestCase):
+    """Owner statement states from canonical Money reads only (2026-12-08)."""
+    report = RealSourceReportingTest.report
+    def setUp(self):
+        RealSourceReportingTest.setUp(self)
+        for sale in self.scene.money_view['sales']:
+            sale['commercial_status']='APPROVED'
+        self.scene.money_view['sales'][1]['pending_amount_line_count']=1
+    def statement(self):return self.report('debtor_statement')
+    def sale_row(self,result=None,sale='SYN-SALE-1'):
+        return next(r for r in (result or self.statement())['rows'] if r['row_type']=='SALE' and r['sale']==sale)
+    def test_registered_with_fixed_columns_and_read_only(self):
+        result=self.statement()
+        self.assertTrue(result['read_only'])
+        self.assertEqual(result['columns'],list(self.m.COLUMNS['debtor_statement']))
+        self.assertIn('debtor_statement',self.m.get_report_context()['supported_reports'])
+    def test_balance_due_uses_canonical_figures(self):
+        row=self.sale_row()
+        self.assertEqual(row['debtor'],'SYN-CUST-1')
+        self.assertEqual(row['gross_amount'],'32000.00');self.assertEqual(row['bank_settled_amount'],'12000.00')
+        self.assertEqual(row['slip_allocated_amount'],'0.00');self.assertEqual(row['noncash_adjustments'],'2000.00')
+        self.assertEqual(row['outstanding_amount'],'18000.00');self.assertEqual(row['statement_state'],'BALANCE_DUE')
+    def test_fully_covered_on_slip_is_cleared_not_settled(self):
+        self.scene.positions['SYN-COLL-PENDING']['bank_state']='AUTHORIZATION_INPROCESS'
+        sale=self.scene.money_view['sales'][0]
+        sale['payment_allocations'][0]['collection']='SYN-COLL-PENDING';sale['outstanding_receivable']='0.00'
+        row=self.sale_row()
+        self.assertEqual(row['statement_state'],'CLEARED')
+        self.assertEqual(row['slip_allocated_amount'],'12000.00');self.assertEqual(row['bank_settled_amount'],'0.00')
+    def test_fully_bank_cleared_is_settled(self):
+        self.scene.money_view['sales'][0]['outstanding_receivable']='0.00'
+        self.assertEqual(self.sale_row()['statement_state'],'SETTLED')
+    def test_nothing_received_is_full_pending(self):
+        sale=self.scene.money_view['sales'][0]
+        sale.update(payment_allocations=[],cash_applied_amount='0.00',adjustment_applied_amount='0.00',outstanding_receivable='32000.00')
+        self.assertEqual(self.sale_row()['statement_state'],'FULL_PENDING')
+    def test_rates_pending_stays_unknown_not_zero(self):
+        result=self.statement()
+        row=self.sale_row(result,'SYN-SALE-2')
+        self.assertEqual(row['statement_state'],'DEBTOR_UNKNOWN')
+        self.scene.money_view['sales'][1]['customer']='SYN-CUST-1'
+        result=self.statement()
+        row=self.sale_row(result,'SYN-SALE-2')
+        self.assertEqual(row['statement_state'],'RATES_PENDING')
+        self.assertIsNone(row['gross_amount']);self.assertIsNone(row['outstanding_amount'])
+        self.assertEqual(row['rates_pending_lines'],1)
+        total=next(r for r in result['rows'] if r['row_type']=='DEBTOR_TOTAL' and r['debtor']=='SYN-CUST-1')
+        self.assertEqual(total['statement_state'],'RATES_PENDING');self.assertIsNone(total['outstanding_amount'])
+        self.assertTrue(any('Rates pending' in w for w in result['warnings']))
+    def test_unclassified_receipt_makes_outstanding_unknown(self):
+        self.scene.positions['SYN-COLL-CLEARED'].update(is_bank_cleared=False,is_bank_pending=False,is_cash_received=False)
+        row=self.sale_row()
+        self.assertEqual(row['statement_state'],'REVIEW_LEDGER_INCONSISTENT');self.assertIsNone(row['outstanding_amount'])
+    def test_non_inprocess_bank_pending_receipt_is_not_called_a_slip(self):
+        self.scene.money_view['sales'][0]['payment_allocations'][0]['collection']='SYN-COLL-PENDING'
+        row=self.sale_row()
+        self.assertEqual(row['statement_state'],'REVIEW_LEDGER_INCONSISTENT');self.assertEqual(row['slip_allocated_amount'],'0.00')
+    def test_allocation_total_mismatch_fails_closed(self):
+        self.scene.money_view['sales'][0]['cash_applied_amount']='12500.00'
+        self.assertIsNone(self.sale_row()['outstanding_amount'])
+    def test_debtor_total_sums_same_debtor_sales(self):
+        extra=dict(self.scene.money_view['sales'][0],sale='SYN-SALE-3',gross_commercial_amount='1000.00',
+                   cash_applied_amount='0.00',adjustment_applied_amount='0.00',outstanding_receivable='1000.00',payment_allocations=[])
+        self.scene.money_view['sales'].append(extra)
+        total=next(r for r in self.statement()['rows'] if r['row_type']=='DEBTOR_TOTAL' and r['debtor']=='SYN-CUST-1')
+        self.assertEqual(total['gross_amount'],'33000.00');self.assertEqual(total['outstanding_amount'],'19000.00')
+        self.assertEqual(total['bank_settled_amount'],'12000.00');self.assertEqual(total['statement_state'],'BALANCE_DUE')
+        self.assertEqual(total['source_references'],'SYN-SALE-1; SYN-SALE-3')
+    def test_unapproved_sale_is_not_a_statement_debt(self):
+        self.scene.money_view['sales'][0]['commercial_status']='VERIFIED'
+        self.assertEqual(self.sale_row()['statement_state'],'SALE_NOT_APPROVED')
+    def test_foreign_sale_denied(self):
+        self.scene.money_view['sales'][0]['company']='SYN-COMPANY-B'
+        with self.assertRaises(self.f.PermissionError):self.statement()
+    def test_export_is_recomputed_and_unknown_is_explicit(self):
+        out=self.m.export_report_csv('debtor_statement','SYN-CONT-1')
+        rows=list(csv.DictReader(io.StringIO(out['content'].lstrip('\ufeff'))))
+        self.assertEqual(rows[0]['statement_state'],'BALANCE_DUE')
+        self.assertTrue(any(r['outstanding_amount']=='UNKNOWN' for r in rows))
 
 if __name__=='__main__':unittest.main()

@@ -24,7 +24,7 @@ var fresko_reports = {
           '<p class="frp-notice">Read-only reports from authorized Fresko ledgers. UNKNOWN is not zero; bank pending is not bank cleared.</p>' +
           '<div class="frp-filters">' +
           '<label>Company <output id="frp-company" aria-live="polite">Loading…</output></label>' +
-          '<label>Report<select id="frp-type"><option value="container_stock">Container stock</option><option value="sales">Sales</option><option value="receivables">Receivables</option></select></label>' +
+          '<label>Report<select id="frp-type"><option value="container_stock">Container stock</option><option value="sales">Sales</option><option value="receivables">Receivables</option><option value="debtor_statement">Debtor statement</option></select></label>' +
           '<label>Container ID<input id="frp-container" list="frp-container-options" placeholder="Select a permitted container" autocomplete="off"/><datalist id="frp-container-options"></datalist></label>' +
           '<label>As-of date/time (optional, site time)<input id="frp-cutoff" type="datetime-local" step="1" /></label>' +
           '<div class="frp-actions"><button type="button" id="frp-run" class="btn btn-primary">Run report</button>' +

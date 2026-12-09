@@ -14,7 +14,7 @@ from io import StringIO
 
 import frappe
 
-REPORTS = frozenset({'container_stock', 'sales', 'receivables'})
+REPORTS = frozenset({'container_stock', 'sales', 'receivables', 'debtor_statement'})
 READ_ROLES = frozenset({'Fresko Accounts', 'Fresko Approver', 'System Manager'})
 MAX_ROWS = 1200
 MAX_EXPORT_BYTES = 500_000
@@ -33,6 +33,12 @@ COLUMNS = {
         'row_type', 'company', 'container', 'sale', 'customer', 'currency',
         'gross_amount', 'applied_collections', 'noncash_adjustments',
         'outstanding_amount', 'receipt_amount', 'bank_state', 'state', 'source_references', 'as_of',
+    ),
+    'debtor_statement': (
+        'row_type', 'company', 'container', 'debtor', 'sale', 'currency',
+        'gross_amount', 'rates_pending_lines', 'slip_allocated_amount', 'bank_settled_amount',
+        'cash_received_amount', 'noncash_adjustments', 'outstanding_amount',
+        'statement_state', 'source_references', 'as_of',
     ),
 }
 
@@ -383,6 +389,139 @@ def _receivables(doc, company, cutoff):
     return rows, warnings
 
 
+def _statement_state(*, review, debtor, approved, outstanding, gross, applied, slip):
+    """Owner statement vocabulary; CLEARED means covered on slips, SETTLED bank-cleared."""
+    if review:
+        return 'REVIEW_LEDGER_INCONSISTENT'
+    if not debtor:
+        return 'DEBTOR_UNKNOWN'
+    if not approved:
+        return 'SALE_NOT_APPROVED'
+    if outstanding is None or gross is None:
+        return 'RATES_PENDING'
+    if outstanding < 0:
+        return 'REVIEW_LEDGER_INCONSISTENT'
+    if applied == 0 and outstanding > 0:
+        return 'FULL_PENDING'
+    if outstanding > 0:
+        return 'BALANCE_DUE'
+    return 'CLEARED' if slip > 0 else 'SETTLED'
+
+
+def _money(value):
+    return None if value is None else format(value.quantize(Decimal('0.01')), 'f')
+
+
+def _debtor_statement(doc, company, cutoff):
+    """Per-container statement by debtor, for example SNS for selling-agent Sales.
+
+    Every figure comes from the canonical Money/Commercial projections. Slip
+    allocations (bank still pending) and bank-settled receipts stay separate.
+    """
+    from fresko_universe import money
+    as_of = cutoff.isoformat(sep=' ') if cutoff else None
+    view = money.get_container_receivable(doc.name, as_of)
+    as_of = view.get('as_of')
+    if type(as_of) is not str or not as_of.strip():
+        _bad()
+    if view.get('company') != company or view.get('container') != doc.name:
+        _deny()
+    zero = Decimal('0')
+    rows, warnings, positions, totals = [], [], {}, {}
+    for sale in view.get('sales') or []:
+        if sale.get('company') != company or sale.get('container') != doc.name:
+            _deny()
+        slip = settled = cash = zero
+        review = False
+        for app in sale.get('payment_allocations') or []:
+            key = app.get('collection')
+            if not key:
+                _bad()
+            if key not in positions:
+                pos = money.get_collection_position(key, as_of)
+                if not pos.get('exists') or pos.get('company') != company:
+                    _deny()
+                positions[key] = pos
+            pos, amount = positions[key], _number(app.get('amount'), 'amount')
+            if pos.get('is_bank_cleared'):
+                settled += amount
+            elif pos.get('is_bank_pending') and pos.get('bank_state') == 'AUTHORIZATION_INPROCESS':
+                slip += amount
+            elif pos.get('is_cash_received'):
+                cash += amount
+            else:
+                review = True
+        if slip + settled + cash != _number(sale.get('cash_applied_amount') or '0', 'amount'):
+            review = True
+        adjustments = _number(sale.get('adjustment_applied_amount') or '0', 'amount')
+        gross = None if sale.get('gross_commercial_amount') is None else _number(sale['gross_commercial_amount'], 'amount')
+        outstanding = None if sale.get('outstanding_receivable') is None else _number(sale['outstanding_receivable'], 'amount')
+        debtor, currency = sale.get('customer'), sale.get('currency')
+        pending_lines = int(sale.get('pending_amount_line_count') or 0)
+        approved = sale.get('commercial_status') == 'APPROVED'
+        state = _statement_state(review=review, debtor=debtor, approved=approved, outstanding=outstanding,
+                                 gross=gross, applied=slip + settled + cash + adjustments, slip=slip)
+        rows.append(_row(row_type='SALE', company=company, container=doc.name, debtor=debtor or 'UNKNOWN',
+                         sale=sale.get('sale'), currency=currency, gross_amount=_money(gross), rates_pending_lines=pending_lines,
+                         slip_allocated_amount=_money(slip), bank_settled_amount=_money(settled), cash_received_amount=_money(cash),
+                         noncash_adjustments=_money(adjustments), outstanding_amount=None if review else _money(outstanding),
+                         statement_state=state,
+                         source_references='; '.join(sorted({str(a['collection']) for a in sale.get('payment_allocations') or []})),
+                         as_of=as_of))
+        total = totals.setdefault((debtor or 'UNKNOWN', currency), {
+            'gross': zero, 'outstanding': zero, 'slip': zero, 'settled': zero, 'cash': zero, 'adjustments': zero,
+            'pending_lines': 0, 'unknown': False, 'review': False, 'unapproved': False, 'sales': []})
+        total['slip'] += slip
+        total['settled'] += settled
+        total['cash'] += cash
+        total['adjustments'] += adjustments
+        total['pending_lines'] += pending_lines
+        total['review'] |= review
+        total['unapproved'] |= not approved
+        total['sales'].append(str(sale.get('sale')))
+        if gross is None or outstanding is None:
+            total['unknown'] = True
+        else:
+            total['gross'] += gross
+            total['outstanding'] += outstanding
+    for (debtor, currency), total in sorted(totals.items(), key=lambda item: (str(item[0][0]), str(item[0][1]))):
+        unknown = total['unknown'] or total['review']
+        applied = total['slip'] + total['settled'] + total['cash'] + total['adjustments']
+        state = _statement_state(review=total['review'], debtor=None if debtor == 'UNKNOWN' else debtor,
+                                 approved=not total['unapproved'], outstanding=None if unknown else total['outstanding'],
+                                 gross=None if unknown else total['gross'], applied=applied, slip=total['slip'])
+        rows.append(_row(row_type='DEBTOR_TOTAL', company=company, container=doc.name, debtor=debtor, sale=None,
+                         currency=currency, gross_amount=None if unknown else _money(total['gross']),
+                         rates_pending_lines=total['pending_lines'], slip_allocated_amount=_money(total['slip']),
+                         bank_settled_amount=_money(total['settled']), cash_received_amount=_money(total['cash']),
+                         noncash_adjustments=_money(total['adjustments']),
+                         outstanding_amount=None if unknown else _money(total['outstanding']), statement_state=state,
+                         source_references='; '.join(sorted(total['sales'])), as_of=as_of))
+    for currency, parked in sorted((view.get('container_parked_by_currency') or {}).items()):
+        if _number(parked, 'amount') > 0:
+            rows.append(_row(row_type='CONTAINER_UNAPPLIED', company=company, container=doc.name, debtor=None,
+                             sale=None, currency=currency, gross_amount=None, rates_pending_lines=None,
+                             slip_allocated_amount=None, bank_settled_amount=None, cash_received_amount=None,
+                             noncash_adjustments=None, outstanding_amount=None, statement_state='UNAPPLIED_NOT_ATTRIBUTED',
+                             source_references='; '.join(sorted({str(a['collection']) for a in view.get('container_parked_allocations') or [] if a.get('currency') == currency})),
+                             as_of=as_of))
+            warnings.append('Container-unapplied receipts are shown separately and reduce no debtor balance.')
+    if not rows:
+        rows.append(_row(row_type='NO_SALES', company=company, container=doc.name, debtor=None, sale=None,
+                         currency=None, gross_amount=None, rates_pending_lines=None, slip_allocated_amount=None,
+                         bank_settled_amount=None, cash_received_amount=None, noncash_adjustments=None,
+                         outstanding_amount=None, statement_state='NO_SALES', source_references=None, as_of=as_of))
+    if len(rows) > MAX_ROWS:
+        _bad()
+    if any(r['statement_state'] == 'RATES_PENDING' for r in rows):
+        warnings.append('Rates pending: gross and outstanding stay UNKNOWN until rates are approved, never zero.')
+    if any(r['statement_state'] == 'REVIEW_LEDGER_INCONSISTENT' for r in rows):
+        warnings.append('A receipt state could not be classified: outstanding is UNKNOWN; investigate the canonical ledger.')
+    warnings.append('CLEARED means fully covered with at least one bank-pending slip; SETTLED means fully bank-cleared or cash-declared.')
+    warnings.append('Receipts are attributed only through approved allocations; no amount or date matching is inferred.')
+    return rows, warnings
+
+
 @frappe.whitelist()
 def get_report_context():
     user, company = _principal()
@@ -410,6 +549,8 @@ def execute_report(report: str, container: str, as_of: str | None = None):
         rows, warnings = _stock(doc, company, cutoff)
     elif report == 'sales':
         rows, warnings = _sales(doc, company, cutoff)
+    elif report == 'debtor_statement':
+        rows, warnings = _debtor_statement(doc, company, cutoff)
     else:
         rows, warnings = _receivables(doc, company, cutoff)
     return {'report': report, 'company': company, 'container': doc.name,
@@ -418,7 +559,8 @@ def execute_report(report: str, container: str, as_of: str | None = None):
             'read_only': True, 'status': 'COMPLETE_WITH_LIMITATIONS' if warnings else 'COMPLETE',
             'source_authority': {'container_stock': 'Fresko Physical posted Outward + Container',
                                  'sales': 'Fresko Commercial reconciliation',
-                                 'receivables': 'Fresko Money receivable/collection position'}[report]}
+                                 'receivables': 'Fresko Money receivable/collection position',
+                                 'debtor_statement': 'Fresko Money receivable/collection position by debtor'}[report]}
 
 
 def _csv_value(value):
