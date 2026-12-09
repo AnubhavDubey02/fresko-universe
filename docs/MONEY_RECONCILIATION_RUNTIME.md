@@ -139,3 +139,23 @@ Business classifications and supplier boundary follow
 This runtime guide describes the implemented internal slice and does not
 authorize live ingestion, bank integration, payment execution, accounting
 posting, or supplier publication.
+
+## 2026-12-08 provisional slip allocation (owner decision)
+
+This supersedes only the "final allocation requires bank clearance" eligibility rule.
+See `docs/DECISIONS.md` 2026-12-08.
+
+- `_collection_eligible` accepts a BANK receipt whose `bank_state` is `BANK_CLEARED` or
+  `AUTHORIZATION_INPROCESS`. Both still need `receipt_state=RECEIVED`, a bank account,
+  a bank reference and bound source evidence. `NONE`, `PENDING` and `UNKNOWN` remain
+  ineligible, and they still fail with `BANK_PENDING_INELIGIBLE`.
+- A slip allocation is provisional. The collection still reports `is_bank_pending`,
+  never `is_bank_cleared`, and its `BANK_PENDING` Exception stays Open until the bank
+  clears it. The container close gate therefore keeps treating it as unsettled.
+- The receivables report labels sale lines funded by a slip
+  `SLIP_ALLOCATED_BANK_PENDING` and shows their applied and outstanding amounts.
+  `COMPANY_BANK_PENDING_UNATTRIBUTED` rows show only the unallocated remainder; a
+  fully allocated slip is not listed again. An unknown amount stays unknown.
+- A failed slip must reverse its provisional allocation through the existing
+  reviewed `reverse_payment_allocation` path. Nothing is cleared, settled or reversed
+  automatically.

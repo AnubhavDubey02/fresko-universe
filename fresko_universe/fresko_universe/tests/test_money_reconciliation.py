@@ -234,17 +234,42 @@ class TestMoneyReconciliation(FrappeTestCase):
         self.assertFalse(receipt.customer)
         self.assertEqual(receipt.payer_raw, f"  Raw Payer {self.token}  ")
 
-    def test_authorization_inprocess_received_does_not_approve_allocation(self):
+    def test_authorization_inprocess_slip_allocates_provisionally_and_stays_bank_pending(self):
+        # 2026-12-08 owner decision: an InProcess slip is an expected receipt and may be
+        # allocated provisionally; it is never reported as bank cleared.
+        account = self._bank_account()
         receipt = self._approve(self._collection(
             "350000", payment_channel="BANK", bank_state="AUTHORIZATION_INPROCESS",
             source_classification="RTGS_NEFT", rail="RTGS", bank_reference=f"PENDING-{self.token}",
+            bank_account=account,
         ), "collection")
         allocation = self._review(self._allocation(receipt, "100"), "payment_allocation")
         frappe.set_user(self.approver)
-        with self.assertRaisesRegex(frappe.ValidationError, "BANK_PENDING_INELIGIBLE"):
-            money.approve_payment_allocation(allocation.name)
-        self.assertEqual(self._position(receipt)["allocated_amount"], "0.00")
-        self.assertTrue(self._position(receipt)["is_bank_pending"])
+        money.approve_payment_allocation(allocation.name)
+        position = self._position(receipt)
+        self.assertEqual(position["allocated_amount"], "100.00")
+        self.assertTrue(position["is_bank_pending"])
+        self.assertFalse(position["is_bank_cleared"])
+        self.assertTrue(frappe.db.exists("Fresko Exception", {
+            "collection": receipt.name, "exception_type": "BANK_PENDING", "status": "Open"}))
+
+    def test_bank_pending_without_slip_identity_or_inprocess_state_does_not_approve_allocation(self):
+        account = self._bank_account()
+        for index, changes in enumerate((
+            {"bank_state": "AUTHORIZATION_INPROCESS"},  # no bank account: not a complete slip
+            {"bank_state": "PENDING", "bank_account": account},
+        )):
+            receipt = self._approve(self._collection(
+                "350000", event=f"pending-{index}", payment_channel="BANK",
+                source_classification="RTGS_NEFT", rail="RTGS", bank_reference=f"PENDING-{index}-{self.token}",
+                **changes,
+            ), "collection")
+            allocation = self._review(self._allocation(receipt, "100", event=f"pending-alloc-{index}"), "payment_allocation")
+            frappe.set_user(self.approver)
+            with self.subTest(index=index), self.assertRaisesRegex(frappe.ValidationError, "BANK_PENDING_INELIGIBLE"):
+                money.approve_payment_allocation(allocation.name)
+            self.assertEqual(self._position(receipt)["allocated_amount"], "0.00")
+            self.assertTrue(self._position(receipt)["is_bank_pending"])
 
     def test_direction_unknown_and_labour_outflow_do_not_create_customer_funds(self):
         for index, direction in enumerate(("UNKNOWN", "OUTFLOW", "INTERNAL_TRANSFER")):

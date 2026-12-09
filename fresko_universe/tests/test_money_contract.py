@@ -204,15 +204,28 @@ class EligibilityRegressionTest(unittest.TestCase):
         doc.direction = "INTERNAL_TRANSFER"
         self.assertFalse(self.service._collection_eligible(doc))
 
-    def test_pending_bank_is_received_but_not_eligible(self):
+    def test_inprocess_slip_is_provisionally_eligible_other_pending_states_are_not(self):
+        # 2026-12-08 owner decision: a complete AUTHORIZATION_INPROCESS slip may be
+        # allocated provisionally; NONE/PENDING/UNKNOWN remain ineligible.
         doc = types.SimpleNamespace(status="APPROVED", direction="INFLOW", amount_state="KNOWN", amount="350000.00",
             payment_channel="BANK", bank_state="AUTHORIZATION_INPROCESS", receipt_state="RECEIVED",
             bank_account="Synthetic Bank", bank_reference="OPAQUE-350", source_evidence="Synthetic Evidence")
-        self.assertFalse(self.service._collection_eligible(doc))
+        self.assertTrue(self.service._collection_eligible(doc))
+        for state in ("NONE", "PENDING", "UNKNOWN"):
+            doc.bank_state = state
+            self.assertFalse(self.service._collection_eligible(doc), state)
         doc.bank_state = "BANK_CLEARED"
         self.assertTrue(self.service._collection_eligible(doc))
-        doc.source_evidence = None
-        self.assertFalse(self.service._collection_eligible(doc))
+        for state in ("BANK_CLEARED", "AUTHORIZATION_INPROCESS"):
+            doc.bank_state = state
+            for missing in ("source_evidence", "bank_account", "bank_reference"):
+                original = getattr(doc, missing)
+                setattr(doc, missing, None)
+                self.assertFalse(self.service._collection_eligible(doc), (state, missing))
+                setattr(doc, missing, original)
+            doc.receipt_state = "UNKNOWN"
+            self.assertFalse(self.service._collection_eligible(doc), (state, "receipt_state"))
+            doc.receipt_state = "RECEIVED"
 
     def test_history_cutoff_preserves_accepted_before_reversal(self):
         history = [{"recorded_at": "2026-09-15 12:00:00", "snapshot": {"status": "APPROVED"}},

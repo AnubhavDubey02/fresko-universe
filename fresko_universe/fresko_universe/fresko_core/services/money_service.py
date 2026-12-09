@@ -490,7 +490,10 @@ def _collection_eligible(doc) -> bool:
     if doc.payment_channel == "CASH":
         return doc.source_classification == "CASH_DECLARATION" and doc.receipt_state == "RECEIVED"
     if doc.payment_channel == "BANK":
-        return (doc.bank_state == "BANK_CLEARED" and doc.receipt_state == "RECEIVED"
+        # 2026-12-08 owner decision: an AUTHORIZATION_INPROCESS slip is an expected
+        # receipt and may be allocated provisionally; bank clearance settles it later.
+        # NONE/PENDING/UNKNOWN stay ineligible; BANK_PENDING stays open until cleared.
+        return (doc.bank_state in ("BANK_CLEARED", "AUTHORIZATION_INPROCESS") and doc.receipt_state == "RECEIVED"
                 and bool(doc.bank_account and doc.bank_reference and doc.source_evidence))
     return False
 
