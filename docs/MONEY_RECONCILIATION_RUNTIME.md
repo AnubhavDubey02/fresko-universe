@@ -206,3 +206,21 @@ arithmetic beyond summing those projections per debtor and currency.
   verifier and approver must still approve each one, and the collection and sale
   caps apply at approval.
 - Redelivery under the same `source_event_id` replays the existing allocations.
+
+## Debtor master statement (`execute_debtor_master`, `export_debtor_master_csv`)
+
+This is a read-only statement for one debtor, for example SNS, across every
+Container the user may read. It is the cross-container version of
+`debtor_statement`.
+
+- There is one `CONTAINER` row per Container, oldest `arrival_date` first, with
+  undated Containers last. Each row is exactly that Container's canonical
+  `DEBTOR_TOTAL`.
+- `DEBTOR_GRAND_TOTAL` per currency only sums those rows. Any unknown Container
+  amount makes the matching grand-total amount UNKNOWN, never zero. The state uses
+  the same vocabulary: `RATES_PENDING`, `FULL_PENDING`, `BALANCE_DUE`, `CLEARED`
+  (covered on slips), `SETTLED`.
+- The same principal, unique-Company and Container permission checks apply.
+  Unreadable Containers are omitted, never estimated. At most 300 Containers per
+  Company are read; beyond that the request fails closed.
+- The CSV export is recomputed server-side with the same formula-injection guard.
