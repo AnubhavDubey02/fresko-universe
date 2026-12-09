@@ -184,6 +184,29 @@ arithmetic beyond summing those projections per debtor and currency.
 - Container-unapplied receipts are listed separately and reduce no debtor balance.
 - Receipts are attributed only through approved allocations. No amount or date
   matching is inferred.
+## Oldest-first allocation proposal (owner decision 2026-12-08)
+
+- `plan_oldest_first_allocation(collection)` is read-only and open to Accounts or
+  Approver. `propose_oldest_first_allocation(collection, evidence, source_event_id)`
+  is for an Accounts maker.
+- The Collection must be APPROVED, eligible (bank-cleared, a complete InProcess slip
+  or a cash declaration) and attributed by review to a debtor (`customer`).
+  Otherwise the call fails with `BANK_PENDING_INELIGIBLE` or `DEBTOR_UNATTRIBUTED`.
+- The available amount is the receipt amount minus approved and still-open
+  allocations of that receipt.
+- The debtor's APPROVED Sales are taken in Container `arrival_date` order, then
+  sale time. Each takes up to its outstanding less open allocations, and the surplus
+  carries forward to the next Sale.
+- Data gaps stop or exclude, never guess:
+  - An older Sale with unknown outstanding (rates pending) stops the waterfall at
+    `stopped_at`.
+  - Containers without an arrival date are listed in `undated_sales` and not ordered.
+  - Any remainder stays unallocated.
+- The proposal creates DRAFT Payment Allocations submitted for review. A different
+  verifier and approver must still approve each one, and the collection and sale
+  caps apply at approval.
+- Redelivery under the same `source_event_id` replays the existing allocations.
+
 ## Debtor master statement (`execute_debtor_master`, `export_debtor_master_csv`)
 
 This is a read-only statement for one debtor, for example SNS, across every

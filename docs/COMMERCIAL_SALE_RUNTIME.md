@@ -144,3 +144,22 @@ See `docs/DECISIONS.md` 2026-12-08. A Sale now records `sales_channel`:
   `sales_channel_selling_agent`).
 - Commission is not modelled. If introduced later it is a reviewed
   `COMMISSION_SETOFF` adjustment against the agent.
+## Rate sheets (`propose_rate_sheet`)
+
+The selling agent (for example SNS) reports sale rates. Fresko enters one rate sheet
+per Container through `commercial.propose_rate_sheet(container, evidence,
+source_event_id, reason, rows)`. Each row has the form
+`{sale, line_key, rate, expected_version}`.
+
+- The sheet evidence must belong to that Container, and every Sale must belong to it.
+- All rows are validated before any write: fields, duplicates, a positive rate with
+  at most 2 decimals, line existence, current Sale and expected version. If any row
+  fails, nothing is written.
+- Each Sale gets exactly one PROPOSED correction carrying all of its sheet rates,
+  submitted for review. Unlisted lines keep their rates. Rates become FINAL only when
+  Accounts verify and an Approver approves that correction; the prior Sale is then
+  superseded, never overwritten.
+- Over HTTP every row requires `expected_version`.
+- Redelivering the same sheet replays the same corrections. Different numbers under
+  the same `source_event_id` fail with `IDEMPOTENCY_PAYLOAD_CONFLICT`.
+- Only a maker role may propose a sheet. The response states `approval_required: true`.
