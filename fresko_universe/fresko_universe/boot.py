@@ -140,6 +140,9 @@ def extend_bootinfo(bootinfo: dict | None = None, **kwargs) -> None:
         primary_route = None
 
     allowed_routes = []
+    if caps:
+        # Phone-first daily screen: every operator lands on Today (2026-12-09).
+        allowed_routes.append("fresko-today")
     if "view_operations" in caps:
         allowed_routes.append("fresko-workspace")
     if "view_money" in caps:
@@ -149,6 +152,7 @@ def extend_bootinfo(bootinfo: dict | None = None, **kwargs) -> None:
         "persona": persona,
         "capabilities": sorted(list(caps)),
         "allowed_routes": allowed_routes,
-        "default_route": primary_route,
+        "default_route": "fresko-today" if primary_route else None,
+        "desk_route": primary_route,
         "is_operator": bool(caps),
     }

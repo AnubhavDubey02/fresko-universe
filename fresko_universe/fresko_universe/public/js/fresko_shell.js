@@ -45,6 +45,20 @@
         var allowed = fresko_data.allowed_routes || [];
         var can_access_money = (caps.indexOf('view_money') !== -1) || (allowed.indexOf('fresko-money') !== -1);
 
+        // Today nav item: phone-first daily screen
+        if (allowed.indexOf('fresko-today') !== -1) {
+          var today_item = document.createElement('a');
+          today_item.className = 'fresko-bottom-nav-item';
+          today_item.dataset.route = 'fresko-today';
+          today_item.href = '#';
+          today_item.innerHTML = '<svg fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 5H7a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2V7a2 2 0 00-2-2h-2M9 5a2 2 0 002 2h2a2 2 0 002-2M9 5a2 2 0 012-2h2a2 2 0 012 2m-6 9l2 2 4-4"/></svg><span>Today</span>';
+          today_item.addEventListener('click', function(e) {
+            e.preventDefault();
+            frappe.set_route('fresko-today');
+          });
+          existing_nav.appendChild(today_item);
+        }
+
         // Workspace nav item
         var ws_item = document.createElement('a');
         ws_item.className = 'fresko-bottom-nav-item';
