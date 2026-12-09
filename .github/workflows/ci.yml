@@ -78,6 +78,7 @@ jobs:
           BASE_REF: ${{ github.base_ref }}
         run: |
           python3 -m unittest discover -s scripts -p 'test_schema_snapshot.py' -v
+          python3 -m unittest discover -s fresko_mcp -p 'test_server.py' -v
           if [ -n "${BASE_REF}" ]; then
             python3 scripts/check_schema_snapshot.py --check --base-ref "origin/${BASE_REF}"
           else
