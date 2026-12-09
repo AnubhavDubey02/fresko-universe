@@ -183,6 +183,9 @@ class TestFacadeKeywordContracts(unittest.TestCase):
             "currency",
             "deal",
             "raw_movement_at",
+            # 2026-12-08 owner decision: SNS selling-agent channel.
+            "sales_channel",
+            "selling_agent",
         }
         self.assertEqual(sig, expected_create_kwargs)
 

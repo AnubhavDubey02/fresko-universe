@@ -166,3 +166,50 @@ scope IDs; historical/offline nullable identity remains supported. No schema,
 live ingestion, provider adapter, OCR, MCP, UI redesign or deployment is authorized
 by this repair. Optional Trader-only workflow drift is documented/deferred; no
 permission grants or default roles change.
+
+## 2026-12-08 — SNS selling-agent channel and slip-based allocation (Anubhav)
+
+The repository owner stated these decisions after reviewing the GHK cold-store and
+SNS payment WhatsApp groups and Fresko's own SNS statements. The source exports stay
+private and are not committed.
+
+**Selling-agent channel.** SNS sells Fresko-owned stock to SNS's own buyers and pays
+Fresko only for items sold. For an SNS-channel sale the debtor is SNS. The end buyer
+stays raw commercial and physical context; it may be resolved to a known buyer for
+analysis but is never a Fresko debtor. Unsold stock stays Fresko inventory and is
+not an SNS debt. SNS owes for a line once it is sold and rated. Commission is not
+modelled now; if introduced later it is a reviewed `COMMISSION_SETOFF` adjustment.
+
+**Rates.** Sohail (SNS) reports sale rates. A reported rate is PROPOSED until Fresko
+approves the container statement. Rates marked approximate stay provisional, and a
+total variance stays open until the source sheet is produced. Corrections supersede;
+nothing is overwritten.
+
+**Direct channel.** Sales billed by Fresko directly to a buyer on Fresko's own
+invoice remain a separate receivable from that buyer. They are excluded from SNS's
+balance.
+
+**Payer versus debtor.** A receipt may come from an SNS-side person (for example an
+SNS staff member's account, another individual's transfer, or cash through an
+intermediary). It is attributed to SNS only by explicit, reviewed attribution; the
+raw payer is preserved. Nothing is inferred from the amount or the date.
+
+**Slip-based provisional allocation (updates the 2026-10-04 receipt policy).** A bank
+slip in `AUTHORIZATION_INPROCESS` is an expected receipt. It may be allocated
+provisionally to SNS containers. Bank-statement clearance later settles it, and a
+failed slip reverses its provisional allocation through a reviewed compensation.
+Every statement shows "allocated on slip (bank pending)" and "bank-settled"
+separately. A container reads CLEARED when its value is fully allocated on slips, and
+SETTLED only when all of that allocation is bank-cleared. Received, bank-cleared and
+allocated remain distinct recorded states.
+
+**Allocation order.** SNS receipts are proposed oldest-container-first. One receipt may
+be split across containers and any surplus carries forward to the next container.
+The system proposes; an authorized checker approves. Nothing is auto-applied.
+
+**On-behalf cash.** Cash that SNS pays directly to Fresko's CHA or supplier counts as
+an SNS receipt. It is linked to the Fresko obligation it discharges.
+
+Still open: the meaning of a "crossing" lot (inferred as cross-dock loading without
+storage; UNKNOWN until confirmed); per-buyer SNS credit risk (SNS owes once sold and
+rated per these decisions); supplier-side expense classification.
