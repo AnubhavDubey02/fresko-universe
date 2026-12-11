@@ -1,5 +1,7 @@
 # Run Fresko on your Mac (Apple M1/M2/M3/M4, 8 GB or more)
 
+On a Windows laptop, follow [WINDOWS.md](WINDOWS.md) instead.
+
 Your Mac runs Fresko. Your iPhone opens it in Safari. Everything stays on your
 computer; nothing goes to a public website.
 
