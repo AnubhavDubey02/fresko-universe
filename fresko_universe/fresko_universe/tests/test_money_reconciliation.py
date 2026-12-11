@@ -933,6 +933,39 @@ class TestMoneyReconciliation(FrappeTestCase):
             money.propose_oldest_first_allocation(collection=coll.name, evidence=self.evidence.name,
                                                   source_event_id=f"{self.token}:approver")
         self.assertFalse(frappe.get_all(ALLOCATION, filters={"collection": coll.name}))
+
+    def test_payment_sheet_lists_attributed_receipt_with_container_splits(self):
+        from fresko_universe import reporting_engine
+        coll, old_sale, new_sale, slip = self._waterfall()
+        frappe.set_user(self.maker)
+        result = money.propose_oldest_first_allocation(collection=coll.name, evidence=slip.name,
+                                                       source_event_id=f"{self.token}:sheet")
+        for entry in result["allocations"]:
+            self.documents[ALLOCATION].append(entry["allocation"])
+            frappe.set_user(self.checker)
+            money.verify_payment_allocation(entry["allocation"])
+            frappe.set_user(self.approver)
+            money.approve_payment_allocation(entry["allocation"])
+        frappe.set_user("Administrator")
+        grant = frappe.get_doc({"doctype": "User Permission", "user": self.checker, "allow": "Company",
+                                "for_value": self.container.company}).insert(ignore_permissions=True)
+        try:
+            frappe.set_user(self.checker)
+            sheet = reporting_engine.execute_payment_sheet(self.customer)
+        finally:
+            frappe.set_user("Administrator")
+            frappe.delete_doc("User Permission", grant.name, ignore_permissions=True, force=True)
+        receipts = [r for r in sheet["rows"] if r["row_type"] == "RECEIPT"]
+        self.assertEqual([(r["entry_no"], r["source_references"], r["amount"], r["state"]) for r in receipts],
+                         [(1, coll.name, "1000.00", "CASH_DECLARED")])
+        old_no = frappe.db.get_value("Fresko Container", old_sale.container, "container_no")
+        new_no = frappe.db.get_value("Fresko Container", new_sale.container, "container_no")
+        self.assertEqual(receipts[0]["allocated_to"], f"{old_no}: 600.00; {new_no}: 400.00")
+        self.assertEqual(receipts[0]["unallocated_amount"], "0.00")
+        total = next(r for r in sheet["rows"] if r["row_type"] == "RECEIPTS_TOTAL")
+        self.assertEqual((total["amount"], total["allocated_amount"]), ("1000.00", "1000.00"))
+        self.assertTrue(sheet["read_only"])
+
     @staticmethod
     def _cleanup_test_files(file_names, evidence_names):
         # Scope by this test's Evidence identity even if a faulty binding chose

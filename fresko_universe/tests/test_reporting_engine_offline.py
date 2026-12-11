@@ -32,6 +32,9 @@ class FakeDB:
         if 'tabUser Permission`' in sql:
             return [item(for_value=val, applicable_for=scope) for val, scope in self.scene.grants]
         raise AssertionError('No other database query authorized by reporting_engine')
+    def get_value(self, doctype, name, field):
+        assert (doctype, field) == ('Fresko Commercial Sale', 'container'), 'only the sale container is looked up'
+        return self.scene.sale_containers.get(name)
 
 
 class Scene:
@@ -95,6 +98,9 @@ class Scene:
         self.arrival=None
         self.extra_containers={}
         self.extra_views={}
+        self.receipts=[]
+        self.sale_containers={}
+        self.customer_view={'company':'SYN-COMPANY-A','customer':'SYN-CUST-1','as_of':'2026-09-25 23:59:59','adjustments':[]}
         self.db=FakeDB(self)
 
     def modules(self):
@@ -115,7 +121,12 @@ class Scene:
             raise f.DoesNotExistError('No such document')
         f.get_doc=get_doc
         f.has_permission=lambda doctype,doc,ptype=None,user=None:me.company_allowed if doctype=='Company' else me.container_allowed
-        f.get_list=lambda doctype,**kw:[item(name='SYN-CONT-1',container_no='SYNX1234567',arrival_date=me.arrival)]+[item(name=c.name,container_no=c.container_no,arrival_date=c.arrival_date) for c in me.extra_containers.values()]
+        def get_list(doctype,**kw):
+            if doctype=='Fresko Collection':
+                me.calls.append(('get_list',doctype,tuple(sorted(kw['filters'].items()))))
+                return list(me.receipts)
+            return [item(name='SYN-CONT-1',container_no='SYNX1234567',arrival_date=me.arrival)]+[item(name=c.name,container_no=c.container_no,arrival_date=c.arrival_date) for c in me.extra_containers.values()]
+        f.get_list=get_list
         root=types.ModuleType('fresko_universe');root.__path__=[]
         core=types.ModuleType('fresko_universe.fresko_core');core.__path__=[]
         physical=types.ModuleType('fresko_universe.fresko_core.physical')
@@ -142,6 +153,9 @@ class Scene:
             me.calls.append(('bank_pending',company,as_of));return me.bank_pending
         money.get_bank_pending_collections=pending
         money.get_collection_position=pos
+        def customer(name,company,as_of=None):
+            me.calls.append(('customer',name,company,as_of));return me.customer_view
+        money.get_customer_receivable=customer
         return {'frappe':f,'fresko_universe':root,'fresko_universe.fresko_core':core,
                 'fresko_universe.fresko_core.physical':physical,
                 'fresko_universe.fresko_core.services':services,
@@ -291,7 +305,7 @@ class RealSourceReportingTest(unittest.TestCase):
         for as_of in ('', '2026-02-30','tomorrow','2026/09/20','2026-09-20T25:00:00',123):
             with self.subTest(as_of=as_of),self.assertRaises(self.f.ValidationError):self.report(as_of=as_of)
     def test_no_mutation_services_called(self):
-        for name in ('container_stock','sales','receivables','debtor_statement'):self.report(name)
+        for name in ('container_stock','sales','receivables','debtor_statement','sale_sheet'):self.report(name)
         self.assertTrue(all(item[0] in {'get_doc','physical_snapshot','quantity_projection','commercial','money','position','bank_pending'} for item in self.scene.calls))
     def test_export_recomputes_canonical_read(self):
         file=self.m.export_report_csv('container_stock','SYN-CONT-1')
@@ -482,5 +496,170 @@ class DebtorMasterTest(unittest.TestCase):
         rows=list(csv.DictReader(io.StringIO(out['content'].lstrip('\ufeff'))))
         self.assertEqual(rows[-1]['row_type'],'DEBTOR_GRAND_TOTAL')
         self.assertEqual(rows[-1]['outstanding_amount'],'18000.00')
+
+class SaleSheetTest(unittest.TestCase):
+    """Shareable container sale sheet: approved FINAL lines by debtor, UNKNOWN never zero."""
+    report = RealSourceReportingTest.report
+    def setUp(self):
+        RealSourceReportingTest.setUp(self)
+        self.scene.container.lots=[item(name='CH-A',lot_no='LOT-A',count_size='100 Count',uom='Box',inward_qty=80),
+                                   item(name='CH-B',lot_no='LOT-B',count_size='120 Count',uom='Box',inward_qty=40)]
+        def line(key,lot,qty,rate,amount=None,price='FINAL'):
+            return {'line_key':key,'container_lot':lot,'lot_state':'KNOWN','qty_state':'KNOWN','qty':qty,'uom':'Box',
+                    'rate':rate,'price_state':price,'amount':amount if amount is not None or rate is None else str(Decimal(qty)*Decimal(rate))}
+        self.line=line
+        self.scene.commercial_view['sales']=[
+            {'name':'SYN-SALE-A','company':'SYN-COMPANY-A','container':'SYN-CONT-1','status':'APPROVED',
+             'customer':'SYN-AGENT','sales_channel':'SELLING_AGENT','end_buyer':'SYN-BUYER-1','currency':'INR',
+             'source_evidence':'SYN-EVID-A','lines':[line('L1','CH-B','10','300'),line('L2','CH-A','20','310')]},
+            {'name':'SYN-SALE-B','company':'SYN-COMPANY-A','container':'SYN-CONT-1','status':'APPROVED',
+             'customer':'SYN-DIRECT','sales_channel':'DIRECT','end_buyer':None,'currency':'INR',
+             'source_evidence':'SYN-EVID-B','lines':[line('L1','CH-A','5','400')]},
+            {'name':'SYN-SALE-OLD','company':'SYN-COMPANY-A','container':'SYN-CONT-1','status':'SUPERSEDED',
+             'customer':'SYN-AGENT','currency':'INR','source_evidence':'SYN-EVID-O','lines':[line('L1','CH-A','99','1')]}]
+    def sheet(self):return self.report('sale_sheet')
+    def rows(self,row_type,debtor=None,result=None):
+        return [r for r in (result or self.sheet())['rows'] if r['row_type']==row_type and (debtor is None or r['debtor']==debtor)]
+    def test_lines_grouped_by_debtor_with_subtotals_and_container_total(self):
+        result=self.sheet()
+        self.assertTrue(result['read_only'])
+        self.assertIn('sale_sheet',self.m.get_report_context()['supported_reports'])
+        self.assertEqual([(r['row_type'],r['debtor']) for r in result['rows']],
+                         [('SALE_LINE','SYN-AGENT'),('SALE_LINE','SYN-AGENT'),('DEBTOR_SUBTOTAL','SYN-AGENT'),
+                          ('SALE_LINE','SYN-DIRECT'),('DEBTOR_SUBTOTAL','SYN-DIRECT'),('CONTAINER_TOTAL',None)])
+        agent=self.rows('DEBTOR_SUBTOTAL','SYN-AGENT',result)[0]
+        self.assertEqual((agent['qty'],agent['amount'],agent['rate'],agent['state']),('30','9200.00','306.67','FINAL'))
+        total=self.rows('CONTAINER_TOTAL',result=result)[0]
+        self.assertEqual((total['qty'],total['amount'],total['state']),('35','11200.00','FINAL'))
+    def test_line_carries_lot_count_rate_and_end_buyer(self):
+        first=self.rows('SALE_LINE','SYN-AGENT')[0]
+        self.assertEqual((first['lot'],first['count_size'],first['qty'],first['rate'],first['amount']),
+                         ('LOT-A','100 Count','20','310','6200.00'))
+        self.assertEqual((first['sales_channel'],first['end_buyer']),('SELLING_AGENT','SYN-BUYER-1'))
+    def test_superseded_sales_never_appear(self):
+        self.assertNotIn('SYN-SALE-OLD',json.dumps(self.sheet()['rows']))
+    def test_rates_pending_makes_totals_unknown_not_zero(self):
+        self.scene.commercial_view['sales'][0]['lines'].append(self.line('L3','CH-A','7',None,price='UNKNOWN'))
+        result=self.sheet()
+        pending=[r for r in self.rows('SALE_LINE','SYN-AGENT',result) if r['state']=='RATES_PENDING'][0]
+        self.assertEqual(pending['qty'],'7');self.assertIsNone(pending['amount']);self.assertIsNone(pending['rate'])
+        agent=self.rows('DEBTOR_SUBTOTAL','SYN-AGENT',result)[0]
+        self.assertIsNone(agent['amount']);self.assertEqual(agent['qty'],'37');self.assertEqual(agent['state'],'RATES_PENDING')
+        self.assertIsNone(self.rows('CONTAINER_TOTAL',result=result)[0]['amount'])
+        self.assertEqual(self.rows('DEBTOR_SUBTOTAL','SYN-DIRECT',result)[0]['amount'],'2000.00')
+        self.assertTrue(any('never zero' in w for w in result['warnings']))
+    def test_unapproved_sale_is_listed_but_not_counted(self):
+        self.scene.commercial_view['sales'][1]['status']='VERIFIED'
+        direct=self.rows('DEBTOR_SUBTOTAL','SYN-DIRECT')[0]
+        self.assertIsNone(direct['amount']);self.assertEqual(direct['state'],'NOT_APPROVED')
+    def test_amount_not_equal_qty_times_rate_fails_closed(self):
+        self.scene.commercial_view['sales'][1]['lines'][0]['amount']='2100.00'
+        result=self.sheet()
+        line=self.rows('SALE_LINE','SYN-DIRECT',result)[0]
+        self.assertEqual(line['state'],'REVIEW_AMOUNT_MISMATCH');self.assertIsNone(line['amount'])
+        self.assertIsNone(self.rows('DEBTOR_SUBTOTAL','SYN-DIRECT',result)[0]['amount'])
+    def test_unknown_debtor_is_grouped_last_and_flagged(self):
+        self.scene.commercial_view['sales'][1]['customer']=None
+        result=self.sheet()
+        self.assertEqual(result['rows'][-2]['debtor'],'UNKNOWN');self.assertEqual(result['rows'][-2]['state'],'DEBTOR_UNKNOWN')
+        self.assertIsNone(result['rows'][-2]['amount'])
+    def test_foreign_lot_is_not_resolved(self):
+        self.scene.commercial_view['sales'][1]['lines'][0]['container_lot']='FOREIGN'
+        line=self.rows('SALE_LINE','SYN-DIRECT')[0]
+        self.assertIsNone(line['lot']);self.assertIsNone(line['count_size'])
+    def test_foreign_company_sale_denied(self):
+        self.scene.commercial_view['sales'][0]['company']='SYN-COMPANY-B'
+        with self.assertRaises(self.f.PermissionError):self.sheet()
+    def test_shareable_pdf_columns_hide_internal_ids(self):
+        result=self.sheet()
+        self.assertTrue(set(result['pdf_columns'])<=set(result['columns']))
+        for hidden in ('sale','line_key','source_references','company'):
+            self.assertNotIn(hidden,result['pdf_columns'])
+    def test_csv_recomputes_and_totals_add_up(self):
+        rows=list(csv.DictReader(io.StringIO(self.m.export_report_csv('sale_sheet','SYN-CONT-1')['content'].lstrip('\ufeff'))))
+        lines=sum((Decimal(r['amount']) for r in rows if r['row_type']=='SALE_LINE'),Decimal(0))
+        self.assertEqual(lines,Decimal(rows[-1]['amount']))
+
+class PaymentSheetTest(unittest.TestCase):
+    """Numbered receipt register for one debtor: splits, set-offs, control totals."""
+    def setUp(self):
+        RealSourceReportingTest.setUp(self)
+        s=self.scene
+        s.extra_containers['SYN-CONT-2']=item(name='SYN-CONT-2',company='SYN-COMPANY-A',container_no='SYNX7654321',arrival_date=None,lots=[])
+        s.sale_containers={'SYN-SALE-1':'SYN-CONT-1','SYN-SALE-9':'SYN-CONT-2'}
+        def receipt(name,at,ref,channel='BANK',rail='RTGS'):
+            return item(name=name,effective_at=at,payment_channel=channel,rail=rail,source_classification='RTGS_NEFT',
+                        bank_reference=ref,payer_raw='SYN-PAYER',currency='INR')
+        s.receipts=[receipt('SYN-COLL-B','2026-09-21 10:00:00','REF-B'),receipt('SYN-COLL-A','2026-09-20 10:00:00','REF-A')]
+        def position(name,amount,allocs,bank_state='BANK_CLEARED',status='APPROVED'):
+            return {'exists':True,'company':'SYN-COMPANY-A','name':name,'status':status,'amount':amount,'amount_state':'KNOWN',
+                    'currency':'INR','bank_state':bank_state,'is_bank_cleared':bank_state=='BANK_CLEARED',
+                    'is_bank_pending':bank_state!='BANK_CLEARED','is_cash_received':False,'as_of':'2026-09-25 23:59:59',
+                    'allocations':allocs}
+        self.position=position
+        s.positions['SYN-COLL-A']=position('SYN-COLL-A','10000.00',[{'allocation_type':'SALE','sale':'SYN-SALE-1','amount':'6000.00'},
+                                                                  {'allocation_type':'SALE','sale':'SYN-SALE-9','amount':'4000.00'}])
+        s.positions['SYN-COLL-B']=position('SYN-COLL-B','5000.00',[{'allocation_type':'SALE','sale':'SYN-SALE-9','amount':'3000.00'}],
+                                           bank_state='AUTHORIZATION_INPROCESS')
+        s.customer_view['adjustments']=[{'name':'SYN-ADJ-1','adjustment_type':'CUSTOMER_PAID_EXPENSE_SETOFF','amount':'2000.00',
+                                         'unapplied_amount':'500.00','currency':'INR'}]
+    def sheet(self,debtor='SYN-CUST-1',as_of=None):return self.m.execute_payment_sheet(debtor,as_of)
+    def receipts(self,result=None):return [r for r in (result or self.sheet())['rows'] if r['row_type']=='RECEIPT']
+    def test_receipts_numbered_by_date_with_container_splits(self):
+        result=self.sheet()
+        self.assertTrue(result['read_only']);self.assertEqual(result['report'],'payment_sheet')
+        first,second=self.receipts(result)
+        self.assertEqual((first['entry_no'],first['reference'],first['mode']),(1,'REF-A','BANK / RTGS'))
+        self.assertEqual(first['allocated_to'],'SYNX1234567: 6000.00; SYNX7654321: 4000.00')
+        self.assertEqual((first['unallocated_amount'],first['state']),('0.00','BANK_CLEARED'))
+        self.assertEqual((second['entry_no'],second['state'],second['unallocated_amount']),(2,'SLIP_BANK_PENDING','2000.00'))
+        self.assertIn(('get_list','Fresko Collection',(('company','SYN-COMPANY-A'),('customer','SYN-CUST-1'),('direction','INFLOW'))),self.scene.calls)
+    def test_setoff_and_control_totals(self):
+        rows=self.sheet()['rows']
+        setoff=next(r for r in rows if r['row_type']=='SETOFF')
+        self.assertEqual((setoff['mode'],setoff['amount'],setoff['allocated_amount']),('CUSTOMER_PAID_EXPENSE_SETOFF','2000.00','1500.00'))
+        total=next(r for r in rows if r['row_type']=='RECEIPTS_TOTAL')
+        self.assertEqual((total['entry_no'],total['amount'],total['allocated_amount'],total['unallocated_amount']),(2,'15000.00','13000.00','2000.00'))
+        grand=rows[-1]
+        self.assertEqual(grand['row_type'],'PAYMENTS_GRAND_TOTAL')
+        self.assertEqual((grand['amount'],grand['allocated_amount'],grand['unallocated_amount']),('17000.00','14500.00','2500.00'))
+    def test_unapproved_receipt_listed_not_counted(self):
+        self.scene.positions['SYN-COLL-B']['status']='VERIFIED'
+        rows=self.sheet()['rows']
+        self.assertEqual(self.receipts({'rows':rows})[1]['state'],'AWAITING_APPROVAL')
+        self.assertEqual(next(r for r in rows if r['row_type']=='RECEIPTS_TOTAL')['amount'],'10000.00')
+    def test_unknown_amount_makes_totals_unknown(self):
+        self.scene.positions['SYN-COLL-B'].update(amount=None,amount_state='UNKNOWN',allocations=[])
+        result=self.sheet()
+        total=next(r for r in result['rows'] if r['row_type']=='RECEIPTS_TOTAL')
+        self.assertIsNone(total['amount']);self.assertIsNone(total['unallocated_amount'])
+        self.assertIsNone(result['rows'][-1]['amount'])
+        self.assertTrue(any('never zero' in w for w in result['warnings']))
+    def test_superseded_receipt_and_future_receipt_are_left_out(self):
+        self.scene.positions['SYN-COLL-B']={'exists':False}
+        self.assertEqual([r['source_references'] for r in self.receipts()],['SYN-COLL-A'])
+        self.scene.positions['SYN-COLL-B']=self.position('SYN-COLL-B','5000.00',[])
+        self.assertEqual([r['source_references'] for r in self.receipts(self.sheet(as_of='2026-09-20'))],['SYN-COLL-A'])
+    def test_unreadable_container_split_is_not_visible(self):
+        self.scene.extra_containers['SYN-CONT-2'].company='SYN-COMPANY-B'
+        result=self.sheet()
+        self.assertIn('NOT_VISIBLE: 4000.00',self.receipts(result)[0]['allocated_to'])
+        self.assertNotIn('SYNX7654321',json.dumps(result['rows']))
+    def test_foreign_company_receipt_denied(self):
+        self.scene.positions['SYN-COLL-A']['company']='SYN-COMPANY-B'
+        with self.assertRaises(self.f.PermissionError):self.sheet()
+    def test_no_receipts_row_and_input_validation(self):
+        self.scene.receipts=[];self.scene.customer_view['adjustments']=[]
+        self.assertEqual([r['row_type'] for r in self.sheet()['rows']],['NO_RECEIPTS'])
+        for debtor in ('',None,'x'*141):
+            with self.subTest(debtor=debtor),self.assertRaises(self.f.ValidationError):self.sheet(debtor)
+        self.scene.roles={'Fresko Accounts','Fresko Supplier Viewer'}
+        with self.assertRaises(self.f.PermissionError):self.sheet()
+    def test_pdf_columns_are_a_subset_and_csv_reconciles(self):
+        result=self.sheet()
+        self.assertTrue(set(result['pdf_columns'])<=set(result['columns']))
+        rows=list(csv.DictReader(io.StringIO(self.m.export_payment_sheet_csv('SYN-CUST-1')['content'].lstrip('\ufeff'))))
+        receipts=sum((Decimal(r['amount']) for r in rows if r['row_type']=='RECEIPT'),Decimal(0))
+        self.assertEqual(receipts,Decimal(next(r for r in rows if r['row_type']=='RECEIPTS_TOTAL')['amount']))
 
 if __name__=='__main__':unittest.main()

@@ -41,16 +41,21 @@ TOOLS = {
         "http": "GET", "params": {}, "required": [],
     },
     "container_report": {
-        "description": "One container report: container_stock, sales, receivables or debtor_statement. UNKNOWN values are not zero. Read-only.",
+        "description": "One container report: container_stock, sales, receivables, debtor_statement or sale_sheet (lot/count, qty, rate, amount by debtor). UNKNOWN values are not zero. Read-only.",
         "method": "fresko_universe.reporting_engine.execute_report",
         "http": "GET",
-        "params": {"report": {"type": "string", "enum": ["container_stock", "sales", "receivables", "debtor_statement"]},
+        "params": {"report": {"type": "string", "enum": ["container_stock", "sales", "receivables", "debtor_statement", "sale_sheet"]},
                    "container": STRING, "as_of": STRING},
         "required": ["report", "container"],
     },
     "debtor_statement": {
         "description": "Statement for one debtor (for example SNS) across all containers, oldest first, with a grand total. CLEARED means covered on bank slips (bank pending); SETTLED means bank-cleared. Read-only.",
         "method": "fresko_universe.reporting_engine.execute_debtor_master",
+        "http": "GET", "params": {"debtor": STRING, "as_of": STRING}, "required": ["debtor"],
+    },
+    "payment_sheet": {
+        "description": "Numbered receipt register for one debtor (for example SNS): date, mode, reference, amount, bank state, how each receipt was split across containers, set-offs and control totals. Read-only.",
+        "method": "fresko_universe.reporting_engine.execute_payment_sheet",
         "http": "GET", "params": {"debtor": STRING, "as_of": STRING}, "required": ["debtor"],
     },
     "preview_payment_split": {
