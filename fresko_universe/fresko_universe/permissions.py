@@ -24,7 +24,9 @@ APPROVAL_APPLY_DECISIONS = frozenset({"APPROVE"})
 def deny_supplier_http_access() -> None:
     """Keep authenticated supplier identities out of the internal Desk and API."""
     user = frappe.session.user
-    if user in ("", "Guest") or not any(
+    # Frappe reports every Role for Administrator, including ERPNext's "Supplier",
+    # so the role test cannot apply to it; real supplier users stay denied.
+    if user in ("", "Guest", "Administrator") or not any(
         "supplier" in role.casefold() for role in current_roles(user)
     ):
         return

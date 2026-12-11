@@ -197,6 +197,8 @@ class TestFSECPermissions(FrappeTestCase):
                         with self.assertRaises(frappe.PermissionError):
                             deny_supplier_http_access()
 
+        # Frappe reports every Role (including "Supplier") for Administrator, so a
+        # fresh install's Administrator must still reach the Desk after login.
         fake_admin = SimpleNamespace(
             session=SimpleNamespace(user="Administrator"),
             request=SimpleNamespace(method="GET", path="/api/resource/File"),
@@ -205,10 +207,11 @@ class TestFSECPermissions(FrappeTestCase):
             throw=reject,
         )
         with patch("fresko_universe.permissions.frappe", fake_admin), patch(
-            "fresko_universe.permissions.current_roles", return_value={"System Manager", "Fresko Supplier Viewer"}
+            "fresko_universe.permissions.current_roles", return_value={"System Manager", "Supplier", "Fresko Supplier Viewer"}
         ):
-            with self.assertRaises(frappe.PermissionError):
-                deny_supplier_http_access()
+            self.assertIsNone(deny_supplier_http_access())
+        self.assertIn("Supplier", set(frappe.get_roles("Administrator")),
+                      "Frappe grants Administrator every Role; the guard must not treat that as a supplier")
 
         for user in ("Guest", "accounts-user"):
             fake_frappe = SimpleNamespace(

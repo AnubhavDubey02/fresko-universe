@@ -93,8 +93,9 @@ def extend_bootinfo(bootinfo: dict | None = None, **kwargs) -> None:
     else:
         user_roles = set()
 
-    # 1. Supplier-First Denial Precedence
-    if any("supplier" in r.casefold() for r in user_roles):
+    # 1. Supplier-First Denial Precedence. Frappe reports every Role for
+    # Administrator, so it is never classified as a supplier.
+    if session_user != "Administrator" and any("supplier" in r.casefold() for r in user_roles):
         bootinfo["fresko"] = {
             "persona": "supplier_denied",
             "capabilities": [],

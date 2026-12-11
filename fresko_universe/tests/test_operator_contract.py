@@ -131,6 +131,12 @@ class TestOperatorBootContract(OperatorContractOfflineBase):
 
     def test_system_manager_retains_standard_desk(self):
         bootinfo = {}
+        self.frappe.session.user = "Administrator"
+        self.frappe.get_roles = lambda u: ["System Manager", "Supplier", "Fresko Accounts"]
+        self.boot_mod.extend_bootinfo(bootinfo)
+        self.assertEqual(bootinfo["fresko"]["persona"], "system_manager",
+                         "Administrator holds every Role in Frappe and must keep the technical Desk")
+        bootinfo = {}
         self.frappe.session.user = "admin@example.com"
         self.frappe.get_roles = lambda u: ["System Manager"]
         self.boot_mod.extend_bootinfo(bootinfo)
