@@ -19,3 +19,6 @@ test-results/
 .browser-private/
 browser-artifacts/
 evidence/
+
+# Apps Script project link (owner's script ID)
+sheets/.clasp.json
