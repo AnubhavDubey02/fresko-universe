@@ -17,8 +17,8 @@ app_include_js = "/assets/fresko_universe/js/fresko_shell.js"
 app_include_css = "/assets/fresko_universe/css/fresko_shell.css"
 web_include_css = "/assets/fresko_universe/css/fresko_login.css"
 
-after_install = "fresko_universe.install.after_install"
-after_migrate = "fresko_universe.install.after_migrate"
+after_install = ["fresko_universe.install.after_install", "fresko_universe.branding.ensure_branding"]
+after_migrate = ["fresko_universe.install.after_migrate", "fresko_universe.branding.ensure_branding"]
 
 # DocType controllers own validate/before_insert; no duplicate string hooks needed.
 
