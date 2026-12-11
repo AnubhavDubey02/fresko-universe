@@ -72,6 +72,10 @@ function onOpen() {
     .addItem('PDF: master waterfall', 'menuMasterPdf')
     .addItem('PDF: expense sheet (selected container)', 'menuExpensePdf')
     .addSeparator()
+    .addItem('Connect Telegram', 'connectTelegram')
+    .addItem('Link a Telegram phone', 'linkTelegramPhone')
+    .addItem('Disconnect Telegram', 'disconnectTelegram')
+    .addSeparator()
     .addItem('First-time setup', 'setup')
     .addToUi();
 }
@@ -210,10 +214,18 @@ function warnBulkEdit(sheet, range) {
   logChange(sheet.getName(), 'rows ' + range.getRow() + '-' + range.getLastRow(), 'BULK_EDIT', 'Multi-cell edit; approved rows must be corrected with a replacing row');
 }
 
-function rowValues(sheet, name, row, map) {
+/** The row exactly as typed (blank status reads as DRAFT). */
+function rawRow(sheet, row, map) {
   var values = sheet.getRange(row, 1, 1, sheet.getLastColumn()).getValues()[0];
-  var out = {};
+  var out = { _row: row };
   Object.keys(map).forEach(function (k) { out[k] = values[map[k] - 1]; });
+  if (out.status === '' || out.status === null || out.status === undefined) out.status = 'DRAFT';
+  return out;
+}
+
+/** The row as the checks see it: a sale line without its own debtor belongs to the container's debtor. */
+function rowValues(sheet, name, row, map) {
+  var out = rawRow(sheet, row, map);
   if (name === 'Sales' && !out.debtor) {
     var c = readTab('Containers').filter(function (x) { return x.id === out.container; })[0];
     out.debtor = c ? c.debtor : '';
@@ -225,6 +237,10 @@ function rowKey(sheet, name, row, map) {
   return String(sheet.getRange(row, map[TABS[name].key]).getValue() || ('row ' + row));
 }
 
+/**
+ * Approves one DRAFT row after the checks. Used by the Approve tick and by the
+ * Telegram bot. Returns a plain-language result; also shown as a toast.
+ */
 function approveRow(sheet, name, row, map) {
   var lock = LockService.getDocumentLock();
   lock.waitLock(20000);
@@ -271,7 +287,7 @@ function approveRow(sheet, name, row, map) {
       setReason(sheet, row, map, 'Not approved: ' + problems.join('; '));
       return toast('Not approved: ' + problems.join('; '));
     }
-    var who = Session.getActiveUser().getEmail() || Session.getEffectiveUser().getEmail();
+    var who = actor();
     sheet.getRange(row, map.status).setValue('APPROVED');
     sheet.getRange(row, map.approvedBy).setValue(who);
     sheet.getRange(row, map.approvedAt).setValue(new Date());
@@ -284,21 +300,23 @@ function approveRow(sheet, name, row, map) {
     lockRow(sheet, row);
     logChange(name, String(r[TABS[name].key]), 'APPROVED', JSON.stringify(r));
     recalculate();
-    toast('Approved.');
+    return toast('Approved: ' + name + ' ' + r[TABS[name].key] + '.');
   } finally {
     lock.releaseLock();
   }
 }
 
-function rejectRow(sheet, name, row, map) {
+/** Rejects one DRAFT row. A reason is required (typed in the Reason column, or passed by the bot). */
+function rejectRow(sheet, name, row, map, reason) {
   var r = rowValues(sheet, name, row, map);
   sheet.getRange(row, map.reject).setValue(false);
   if (r.status !== 'DRAFT') return toast('Only a DRAFT row can be rejected. Correct an approved row with a replacing row.');
+  if (reason) { r.reason = reason; setReason(sheet, row, map, reason); }
   if (!String(r.reason || '').trim()) return toast('Type a reason in the "Reason" column first, then tick Reject.');
   sheet.getRange(row, map.status).setValue('REJECTED');
   lockRow(sheet, row);
   logChange(name, rowKey(sheet, name, row, map), 'REJECTED', String(r.reason));
-  toast('Rejected and kept for the record.');
+  return toast('Rejected and kept for the record.');
 }
 
 function setReason(sheet, row, map, text) {
@@ -323,11 +341,20 @@ function lockRow(sheet, row) {
 function logChange(tab, key, action, detail) {
   var log = SpreadsheetApp.getActive().getSheetByName('Log');
   if (!log) return;
-  log.appendRow([new Date(), Session.getActiveUser().getEmail() || Session.getEffectiveUser().getEmail(), tab, key, action, String(detail).slice(0, 2000)]);
+  log.appendRow([new Date(), actor(), tab, key, action, String(detail).slice(0, 2000)]);
 }
 
+/** Set by the Telegram bot for the current run, so "Approved by" names the real person. */
+var FRESKO_ACTOR = null;
+
+function actor() {
+  return FRESKO_ACTOR || Session.getActiveUser().getEmail() || Session.getEffectiveUser().getEmail();
+}
+
+/** Shows a toast when someone has the Sheet open (nothing to show in a timed run) and returns the text. */
 function toast(text) {
-  SpreadsheetApp.getActive().toast(text, 'Fresko', 8);
+  try { SpreadsheetApp.getActive().toast(text, 'Fresko', 8); } catch (err) { /* no open Sheet */ }
+  return text;
 }
 
 // ---------- Recalculation ----------
