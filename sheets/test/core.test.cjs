@@ -92,6 +92,11 @@ test('lump-sum line counts its amount; a wrong amount is flagged', () => {
   assert.strictEqual(wrong.issues.length, 1);
   const none = C.containerSale(c, [], 'D1');
   assert.strictEqual(none.amount, null);
+  const noRate = C.containerSale(c, [A({ id: 'N', container: 'TEST-0009', debtor: 'D1', qty: 5 })], 'D1');
+  assert.strictEqual(noRate.amount, null);
+  assert.match(noRate.issues[0], /rate missing although rates are FINAL/);
+  const pending = C.containerSale(Object.assign({}, c, { ratesStatus: 'PENDING' }), [A({ id: 'P', container: 'TEST-0009', debtor: 'D1', qty: 5 })], 'D1');
+  assert.deepStrictEqual(pending.issues, []);
 });
 
 test('another debtor on the same container is kept separate', () => {

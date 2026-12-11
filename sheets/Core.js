@@ -71,7 +71,11 @@ var FreskoCore = (function () {
       qty += q;
       if (r === null) {
         // A lump-sum line (for example a net adjustment) carries its amount without a per-unit rate.
-        if (stated === null || isNaN(stated) || stated <= 0) { unknown = true; return; }
+        if (stated === null || isNaN(stated) || stated <= 0) {
+          if (container.ratesStatus !== 'PENDING') issues.push('Line ' + l.id + ': rate missing although rates are ' + container.ratesStatus);
+          unknown = true;
+          return;
+        }
         amount += stated;
         return;
       }
