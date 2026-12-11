@@ -52,6 +52,23 @@ Approved rows can't be deleted, so test on a copy. Make a copy first: **File →
 
 If all six work, delete the TEST copy and tell the owner the real Sheet is ready.
 
+## 5. Telegram bot (approvals, status and PDFs on the phone)
+
+The owner does steps 1–3 himself. The token is a password: the assistant must never ask for it, read it, or put it in chat, files or logs.
+
+1. In Telegram, open **@BotFather** → `/newbot` → pick a name (e.g. *Fresko Books*) and a username ending in `bot`. BotFather replies with a token.
+2. In the Sheet: reload the page, then **Fresko → Connect Telegram** → paste the token → OK. Google asks for permission once more (Telegram access and a timer): Allow. The token is stored inside the script, not in the Sheet.
+3. A box shows a 6-digit code. In Telegram, open the new bot, press **Start**, send `/link 123456` (your code). Replies take up to a minute.
+4. The bot answers "Linked". Test in the TEST copy first:
+   - add a draft receipt in the Sheet; within about 5 minutes the bot sends it with **Approve / Reject**;
+   - tap **Approve**: the row turns APPROVED and "Approved by" says *Telegram: (name)*;
+   - add another draft, tap **Reject**, type a reason: the row turns REJECTED with that reason;
+   - send `/status`, `/pdf TEST-1` and `/master`: you get the summary and the PDFs.
+
+Each extra approver phone: **Fresko → Link a Telegram phone** (a new one-time code). **Disconnect Telegram** removes the token and every linked phone.
+
+A copied Sheet has its own copy of the script, and one bot can serve only one Sheet. After testing on the copy, use **Disconnect Telegram** there, then **Connect Telegram** on the real Sheet with the same token.
+
 ## Updating later
 
 ```bash
