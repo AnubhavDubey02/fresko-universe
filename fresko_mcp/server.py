@@ -41,10 +41,10 @@ TOOLS = {
         "http": "GET", "params": {}, "required": [],
     },
     "container_report": {
-        "description": "One container report: container_stock, sales, receivables, debtor_statement or sale_sheet (lot/count, qty, rate, amount by debtor). UNKNOWN values are not zero. Read-only.",
+        "description": "One container report: container_stock, sales, receivables, debtor_statement, sale_sheet (lot/count, qty, rate, amount by debtor) or expense_sheet (approved bills by category and who paid). UNKNOWN values are not zero. Read-only.",
         "method": "fresko_universe.reporting_engine.execute_report",
         "http": "GET",
-        "params": {"report": {"type": "string", "enum": ["container_stock", "sales", "receivables", "debtor_statement", "sale_sheet"]},
+        "params": {"report": {"type": "string", "enum": ["container_stock", "sales", "receivables", "debtor_statement", "sale_sheet", "expense_sheet"]},
                    "container": STRING, "as_of": STRING},
         "required": ["report", "container"],
     },

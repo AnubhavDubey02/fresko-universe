@@ -84,6 +84,22 @@ capture.options.primary_action(bankValues);
 const bankCall = actions.at(-1);
 assert.equal(bankCall.args.source_classification, 'RTGS_NEFT');
 assert.equal(bankCall.args.source_evidence, 'EVIDENCE-1');
+
+assert.equal(ui.workflow_kind('expense'), 'expense');
+assert.deepEqual(JSON.parse(JSON.stringify(ui.workflow_arg('expense', 'EXP-1', 2))), { expense_name: 'EXP-1', expected_version: 2 });
+ui.get_container = () => 'CONT-1';
+ui.show_propose_expense_dialog();
+const expense = dialogs.at(-1);
+const expenseFields = Object.fromEntries(expense.options.fields.map((field) => [field.fieldname, field]));
+assert.equal(expenseFields.evidence.reqd, 1, 'an expense needs its bill');
+assert.equal(expenseFields.container.default, 'CONT-1');
+expense.options.primary_action({ container: 'CONT-1', expense_category: 'CUSTOMS_DUTY', payee: 'CHA', amount: '100.00', paid_by: 'FRESKO', paid_by_customer: 'SNS', setoff_adjustment: 'ADJ-1', evidence: 'EV-1' });
+const expenseCall = actions.at(-1);
+assert.equal(expenseCall.method, 'fresko_universe.money.propose_expense');
+assert.equal(expenseCall.args.company, 'Fresko Test Co');
+assert.equal(expenseCall.args.source_event_id, 'stable-event-id');
+assert.equal('setoff_adjustment' in expenseCall.args, false, 'a Fresko-paid expense never sends a set-off');
+assert.equal('paid_by_customer' in expenseCall.args, false);
 console.log('test_money_ui.cjs passed');
 
 // A delayed response must not replace the result of a newer filter selection.

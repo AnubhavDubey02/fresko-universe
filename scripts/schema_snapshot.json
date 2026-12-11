@@ -731,6 +731,169 @@
    },
    "module": "Fresko Core"
   },
+  "Fresko Container Expense": {
+   "autoname": "naming_series:",
+   "engine": "InnoDB",
+   "fields": {
+    "active_expense_key": {
+     "fieldtype": "Data",
+     "unique": 1
+    },
+    "amount": {
+     "fieldtype": "Data",
+     "reqd": 1
+    },
+    "approved_at": {
+     "fieldtype": "Datetime"
+    },
+    "approved_by": {
+     "fieldtype": "Link",
+     "options": "User"
+    },
+    "bill_reference": {
+     "fieldtype": "Data"
+    },
+    "company": {
+     "fieldtype": "Link",
+     "options": "Company",
+     "reqd": 1
+    },
+    "container": {
+     "fieldtype": "Link",
+     "options": "Fresko Container",
+     "reqd": 1
+    },
+    "currency": {
+     "default": "INR",
+     "fieldtype": "Link",
+     "options": "Currency",
+     "reqd": 1
+    },
+    "decision_history": {
+     "fieldtype": "Long Text",
+     "reqd": 1
+    },
+    "effective_at": {
+     "fieldtype": "Datetime",
+     "reqd": 1
+    },
+    "evidence": {
+     "fieldtype": "Link",
+     "options": "Fresko Evidence",
+     "reqd": 1
+    },
+    "evidence_file": {
+     "fieldtype": "Link",
+     "options": "File"
+    },
+    "evidence_sha256": {
+     "fieldtype": "Data"
+    },
+    "evidence_snapshot": {
+     "fieldtype": "Long Text"
+    },
+    "expense_category": {
+     "fieldtype": "Select",
+     "options": "CUSTOMS_DUTY\nCLEARING_AGENT\nFREIGHT\nCOLD_STORAGE\nTRANSPORT\nLABOUR\nCOMMISSION\nOTHER",
+     "reqd": 1
+    },
+    "last_operation_id": {
+     "fieldtype": "Data"
+    },
+    "naming_series": {
+     "default": "EXP-.YYYY.-",
+     "fieldtype": "Data"
+    },
+    "notes": {
+     "fieldtype": "Small Text"
+    },
+    "paid_by": {
+     "default": "FRESKO",
+     "fieldtype": "Select",
+     "options": "FRESKO\nDEBTOR_ON_BEHALF",
+     "reqd": 1
+    },
+    "paid_by_customer": {
+     "fieldtype": "Link",
+     "options": "Customer"
+    },
+    "payee": {
+     "fieldtype": "Data",
+     "reqd": 1
+    },
+    "payload_sha256": {
+     "fieldtype": "Data",
+     "reqd": 1
+    },
+    "prepared_at": {
+     "fieldtype": "Datetime"
+    },
+    "prepared_by": {
+     "fieldtype": "Link",
+     "options": "User"
+    },
+    "reason": {
+     "fieldtype": "Small Text"
+    },
+    "reversed_at": {
+     "fieldtype": "Datetime"
+    },
+    "reversed_by": {
+     "fieldtype": "Link",
+     "options": "User"
+    },
+    "setoff_adjustment": {
+     "fieldtype": "Link",
+     "options": "Fresko Receivable Adjustment"
+    },
+    "source_event_id": {
+     "fieldtype": "Data",
+     "reqd": 1
+    },
+    "source_event_key": {
+     "fieldtype": "Data",
+     "unique": 1
+    },
+    "source_namespace": {
+     "default": "CONTAINER_EXPENSE",
+     "fieldtype": "Data",
+     "reqd": 1
+    },
+    "source_payload": {
+     "fieldtype": "Long Text",
+     "reqd": 1
+    },
+    "status": {
+     "default": "DRAFT",
+     "fieldtype": "Select",
+     "options": "DRAFT\nREVIEW_PENDING\nVERIFIED\nAPPROVED\nREJECTED\nREVERSED\nSUPERSEDED",
+     "reqd": 1
+    },
+    "superseded_at": {
+     "fieldtype": "Datetime"
+    },
+    "superseded_by": {
+     "fieldtype": "Link",
+     "options": "Fresko Container Expense"
+    },
+    "supersedes": {
+     "fieldtype": "Link",
+     "options": "Fresko Container Expense"
+    },
+    "verified_at": {
+     "fieldtype": "Datetime"
+    },
+    "verified_by": {
+     "fieldtype": "Link",
+     "options": "User"
+    },
+    "version": {
+     "default": 1,
+     "fieldtype": "Int"
+    }
+   },
+   "module": "Fresko Core"
+  },
   "Fresko Container Lot": {
    "engine": "InnoDB",
    "fields": {
@@ -2460,7 +2623,8 @@
   "money_reconciliation_ledger",
   "unified_intake_drafts",
   "unassigned_evidence_company",
-  "sales_channel_selling_agent"
+  "sales_channel_selling_agent",
+  "container_expense_ledger"
  ],
  "schema_sources": {
   "install.py": "7440fe0db2e91ecae3feea8097b055a0d7474fafefd45f506087e721bd81d509",

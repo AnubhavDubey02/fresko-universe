@@ -15,7 +15,7 @@ refuses to start if such a tool is ever added.
 |---|---|---|
 | `today_todo` | What is waiting for you today | No |
 | `list_containers` | Containers you may read | No |
-| `container_report` | Stock, sales, receivables, debtor statement or sale sheet for one container | No |
+| `container_report` | Stock, sales, receivables, debtor statement, sale sheet or expense sheet for one container | No |
 | `debtor_statement` | One debtor (for example SNS) across all containers, with total | No |
 | `payment_sheet` | One debtor's numbered receipts, their container splits, set-offs and totals | No |
 | `preview_payment_split` | Oldest-first split preview for one receipt | No |

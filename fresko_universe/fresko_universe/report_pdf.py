@@ -25,9 +25,10 @@ TITLES = {
     'debtor_master': 'Debtor statement - all containers',
     'sale_sheet': 'Sale sheet',
     'payment_sheet': 'Payment sheet - receipts and splits',
+    'expense_sheet': 'Expense sheet',
 }
 TOTAL_ROWS = {'TOTAL', 'CURRENCY_TOTAL', 'DEBTOR_TOTAL', 'DEBTOR_GRAND_TOTAL', 'DEBTOR_SUBTOTAL', 'CONTAINER_TOTAL',
-              'RECEIPTS_TOTAL', 'SETOFFS_TOTAL', 'PAYMENTS_GRAND_TOTAL'}
+              'RECEIPTS_TOTAL', 'SETOFFS_TOTAL', 'PAYMENTS_GRAND_TOTAL', 'CATEGORY_TOTAL', 'PAID_BY_TOTAL', 'EXPENSES_TOTAL'}
 FOOTNOTE = ('Read-only ledger report. UNKNOWN is not zero. CLEARED means covered on bank slips '
             '(bank pending); SETTLED means bank-cleared or cash-declared.')
 

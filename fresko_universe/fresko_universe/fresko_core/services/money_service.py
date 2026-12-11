@@ -23,6 +23,7 @@ COLLECTION = "Fresko Collection"
 ALLOCATION = "Fresko Payment Allocation"
 ADJUSTMENT = "Fresko Receivable Adjustment"
 APPLICATION = "Fresko Adjustment Application"
+EXPENSE = "Fresko Container Expense"
 SALE = "Fresko Commercial Sale"
 
 _SCOPE = ContextVar("money_service_write", default=False)
@@ -57,7 +58,13 @@ OPERATIONAL = {
         "superseded_by", "superseded_at", "reversed_by", "reversed_at",
         "active_application_key", "version", "decision_history", "last_operation_id", "reason"
     },
+    EXPENSE: {
+        "status", "verified_by", "verified_at", "approved_by", "approved_at",
+        "superseded_by", "superseded_at", "reversed_by", "reversed_at",
+        "active_expense_key", "version", "decision_history", "last_operation_id", "reason"
+    },
 }
+EXPENSE_CATEGORIES = ("CUSTOMS_DUTY", "CLEARING_AGENT", "FREIGHT", "COLD_STORAGE", "TRANSPORT", "LABOUR", "COMMISSION", "OTHER")
 
 
 def _fail(message: str, permission: bool = False):
@@ -297,6 +304,12 @@ def _access(doc):
         parent_type = COLLECTION if doc.doctype == ALLOCATION else ADJUSTMENT
         parent_name = doc.collection if doc.doctype == ALLOCATION else doc.receivable_adjustment
         _linked(parent_type, parent_name)
+    if doc.doctype == EXPENSE:
+        if doc.get("paid_by_customer"):
+            _linked("Customer", doc.paid_by_customer)
+        if doc.get("setoff_adjustment"):
+            if _linked(ADJUSTMENT, doc.setoff_adjustment).company != doc.company:
+                _fail("Set-off Adjustment company mismatch")
     for event in json.loads(doc.decision_history or "[]"):
         if event.get("evidence"):
             ev_co = _evidence(event["evidence"])
@@ -400,6 +413,17 @@ def _response(doc, replayed: bool = False) -> dict[str, Any]:
             "sale": doc.sale,
             "customer": doc.customer,
             "amount": doc.amount
+        })
+    elif doc.doctype == EXPENSE:
+        res.update({
+            "container": doc.container,
+            "expense_category": doc.expense_category,
+            "payee": doc.payee,
+            "paid_by": doc.paid_by,
+            "paid_by_customer": doc.paid_by_customer,
+            "setoff_adjustment": doc.setoff_adjustment,
+            "amount": doc.amount,
+            "currency": doc.currency
         })
     return res
 
@@ -1572,10 +1596,247 @@ def compensate_for_sale_change(sale: str, reason: str, evidence: str, operation_
     }
 
 
+# --- Container Expense Mutators ---
+
+def _setoff_for_expense(company: str, customer: str, currency: str, adjustment_name: str):
+    adj = _linked(ADJUSTMENT, adjustment_name)
+    if adj.company != company or adj.customer != customer or adj.currency != currency:
+        _fail("Set-off Adjustment must match the Company, paying Customer and currency")
+    if adj.adjustment_type != "CUSTOMER_PAID_EXPENSE_SETOFF":
+        _fail("Set-off Adjustment must be CUSTOMER_PAID_EXPENSE_SETOFF")
+    return adj
+
+
+def propose_expense(
+    *,
+    company: str,
+    container: str,
+    expense_category: str,
+    payee: str,
+    amount: str,
+    incurred_at: str,
+    evidence: str,
+    source_event_id: str,
+    currency: str = "INR",
+    paid_by: str = "FRESKO",
+    paid_by_customer: str | None = None,
+    setoff_adjustment: str | None = None,
+    bill_reference: str | None = None,
+    notes: str | None = None,
+    supersedes: str | None = None,
+    reason: str | None = None
+):
+    """A container cost backed by its bill. Debtor-paid costs must name the set-off that repays them."""
+    _actor("maker")
+    _locks(company, [container])
+    supersedes = supersedes or None
+    paid_by_customer = paid_by_customer or None
+    setoff_adjustment = setoff_adjustment or None
+    amount = _decimal(amount, "amount", 2, positive=True)
+    incurred_at = _time(incurred_at, "incurred_at")
+    key = _key(company, "expense", source_event_id)
+    replay = _replay_proposal(EXPENSE, key, {
+        "company": company, "container": container, "expense_category": expense_category, "payee": payee,
+        "amount": amount, "currency": currency, "effective_at": incurred_at, "evidence": evidence,
+        "source_event_id": source_event_id, "paid_by": paid_by, "paid_by_customer": paid_by_customer,
+        "setoff_adjustment": setoff_adjustment, "bill_reference": bill_reference, "notes": notes,
+        "supersedes": supersedes, "reason": reason if supersedes else None})
+    if replay:
+        return replay
+    _linked("Currency", currency)
+    if expense_category not in EXPENSE_CATEGORIES:
+        _fail("Invalid expense_category")
+    if paid_by == "FRESKO":
+        if paid_by_customer or setoff_adjustment:
+            _fail("A Fresko-paid expense cannot name a paying Customer or set-off")
+    elif paid_by == "DEBTOR_ON_BEHALF":
+        if not paid_by_customer or not setoff_adjustment:
+            _fail("A debtor-paid expense requires the paying Customer and its set-off Adjustment")
+        _linked("Customer", paid_by_customer)
+        _setoff_for_expense(company, paid_by_customer, currency, setoff_adjustment)
+    else:
+        _fail("Invalid paid_by")
+    if notes is not None and (not isinstance(notes, str) or len(notes) > 500):
+        _fail("notes must be text of at most 500 characters")
+
+    file_name, file_sha256, evidence_snapshot, ev_co = _inspect_evidence(_text(evidence, "evidence"), container)
+    if ev_co and ev_co != company:
+        _fail("Evidence company mismatch")
+
+    if supersedes:
+        prior = _load(EXPENSE, supersedes)
+        if prior.company != company or prior.container != container or prior.status not in ("APPROVED", "REVERSED"):
+            _fail("Invalid expense supersession")
+        reason = _text(reason, "reason")
+
+    payload = {
+        "company": company,
+        "container": container,
+        "expense_category": expense_category,
+        "payee": _text(payee, "payee"),
+        "amount": amount,
+        "currency": currency,
+        "effective_at": incurred_at,
+        "evidence": evidence,
+        "source_event_id": _text(source_event_id, "source_event_id"),
+        "paid_by": paid_by,
+        "paid_by_customer": paid_by_customer,
+        "setoff_adjustment": setoff_adjustment,
+        "bill_reference": _text(bill_reference, "bill_reference", False),
+        "notes": notes
+    }
+    if supersedes:
+        payload.update(supersedes=supersedes, reason=reason)
+
+    extras = {
+        "naming_series": "EXP-.YYYY.-",
+        "status": "DRAFT",
+        "prepared_by": frappe.session.user,
+        "prepared_at": _now(),
+        "evidence_file": file_name,
+        "evidence_sha256": file_sha256,
+        "evidence_snapshot": evidence_snapshot
+    }
+    return _insert(EXPENSE, payload, key, extras)
+
+
+def submit_expense(expense_name: str, expected_version: Any = None):
+    _actor("maker")
+    doc = _load(EXPENSE, expense_name)
+    _expected(doc, expected_version)
+    if doc.prepared_by != frappe.session.user:
+        _fail("Only the Expense maker may submit", True)
+    if doc.status == "REVIEW_PENDING":
+        return _response(doc, True)
+    if doc.status != "DRAFT":
+        _fail("Only DRAFT Expense can enter review")
+    doc.status = "REVIEW_PENDING"
+    _save(doc, "SUBMIT")
+    return _response(doc)
+
+
+def verify_expense(expense_name: str, expected_version: Any = None):
+    doc = _load(EXPENSE, expense_name)
+    _separate(doc, "verify")
+    _expected(doc, expected_version)
+    if doc.status == "VERIFIED" and doc.verified_by == frappe.session.user:
+        return _response(doc, True)
+    if doc.status != "REVIEW_PENDING":
+        _fail("Expense must be REVIEW_PENDING")
+    doc.status = "VERIFIED"
+    doc.verified_by = frappe.session.user
+    doc.verified_at = _now()
+    _save(doc, "VERIFY", evidence=doc.evidence)
+    return _response(doc)
+
+
+def approve_expense(expense_name: str, expected_version: Any = None):
+    doc = _load(EXPENSE, expense_name)
+    _separate(doc, "approve")
+    _expected(doc, expected_version)
+    if doc.status == "APPROVED" and doc.approved_by == frappe.session.user:
+        return _response(doc, True)
+    if doc.status != "VERIFIED" or not doc.verified_by:
+        _fail("Expense requires Accounts verification")
+    if not doc.evidence:
+        _fail("Approved expense requires its bill as evidence")
+
+    prior = None
+    if doc.supersedes:
+        prior = frappe.get_doc(EXPENSE, doc.supersedes, for_update=True)
+        _access(prior)
+        if prior.status not in ("APPROVED", "REVERSED") or prior.superseded_by:
+            _fail("CONCURRENT_STATE_CONFLICT")
+
+    if doc.paid_by == "DEBTOR_ON_BEHALF":
+        adj = frappe.get_doc(ADJUSTMENT, doc.setoff_adjustment, for_update=True)
+        _access(adj)
+        _setoff_for_expense(doc.company, doc.paid_by_customer, doc.currency, adj.name)
+        if adj.status != "APPROVED":
+            _fail("Set-off Adjustment must be APPROVED before a debtor-paid expense")
+        rows = frappe.db.sql(f"SELECT name, amount FROM `tab{EXPENSE}` WHERE setoff_adjustment=%s AND status='APPROVED' FOR UPDATE",
+                             (adj.name,), as_dict=True)
+        used = sum(Decimal(r.amount) for r in rows if not prior or r.name != prior.name)
+        if used + Decimal(doc.amount) > Decimal(adj.amount):
+            _fail("SETOFF_CAP_EXCEEDED: debtor-paid expenses exceed the set-off amount")
+
+    if prior and prior.status == "APPROVED":
+        prior.status = "SUPERSEDED"
+        prior.superseded_by = doc.name
+        prior.superseded_at = _now()
+        prior.active_expense_key = None
+        _save(prior, "SUPERSEDED", reason=doc.reason, evidence=doc.evidence)
+
+    doc.status = "APPROVED"
+    doc.approved_by = frappe.session.user
+    doc.approved_at = _now()
+    doc.active_expense_key = _hash([doc.company, doc.container, doc.source_event_id])
+    _save(doc, "APPROVE", evidence=doc.evidence)
+    return _response(doc)
+
+
+def reject_expense(expense_name: str, reason: str, expected_version: Any = None):
+    doc = _load(EXPENSE, expense_name)
+    _separate(doc, "reject")
+    _expected(doc, expected_version)
+    if doc.status not in ("DRAFT", "REVIEW_PENDING", "VERIFIED"):
+        _fail("Only pending Expense can be rejected")
+    doc.status = "REJECTED"
+    doc.reason = _text(reason, "reason")
+    _save(doc, "REJECT", reason=doc.reason, evidence=doc.evidence)
+    return _response(doc)
+
+
+def reverse_expense(expense_name: str, reason: str, evidence: str, expected_version: Any = None):
+    doc = _load(EXPENSE, expense_name)
+    _separate(doc, "reverse")
+    _expected(doc, expected_version)
+    if doc.status != "APPROVED":
+        _fail("Only APPROVED Expense can be reversed")
+    _evidence(evidence)
+    doc.status = "REVERSED"
+    doc.reversed_by = frappe.session.user
+    doc.reversed_at = _now()
+    doc.active_expense_key = None
+    _save(doc, "REVERSE", reason=_text(reason, "reason"), evidence=evidence)
+    return _response(doc)
+
+
+def get_container_expenses(container: str, as_of: str | None = None) -> dict[str, Any]:
+    """Expenses of one Container as recorded at the cutoff. Read-only."""
+    roles = _roles()
+    if not roles & {"Fresko Accounts", "Fresko Approver"}:
+        _fail("Access denied to container expenses", True)
+    parent = _linked("Fresko Container", container)
+    cutoff_text = _time(as_of or str(_now()), "as_of")
+    cutoff = get_datetime(cutoff_text)
+    expenses = []
+    names = frappe.get_all(EXPENSE, filters={"container": parent.name, "company": parent.company},
+                           pluck="name", order_by="effective_at asc, name asc", limit_page_length=0)
+    for name in names:
+        doc = frappe.get_doc(EXPENSE, name)
+        _access(doc)
+        state = _state_at(doc, cutoff)
+        if state is None or get_datetime(doc.effective_at) > cutoff:
+            continue
+        setoff_status = None
+        if doc.setoff_adjustment:
+            adj_state = _state_at(frappe.get_doc(ADJUSTMENT, doc.setoff_adjustment), cutoff)
+            setoff_status = adj_state.get("status") if adj_state else "NOT_YET_RECORDED"
+        expenses.append({
+            "name": doc.name, "status": state.get("status"), "expense_category": doc.expense_category,
+            "payee": doc.payee, "bill_reference": doc.bill_reference, "incurred_at": str(doc.effective_at),
+            "paid_by": doc.paid_by, "paid_by_customer": doc.paid_by_customer,
+            "setoff_adjustment": doc.setoff_adjustment, "setoff_status": setoff_status,
+            "amount": doc.amount, "currency": doc.currency, "evidence": doc.evidence
+        })
+    return {"container": parent.name, "company": parent.company, "as_of": cutoff_text, "expenses": expenses}
+
+
 # --- File Protection Hooks ---
 
 def _check_file_not_money_evidence(file_name: str, file_url: str | None = None):
-    for dt in (COLLECTION, ALLOCATION, ADJUSTMENT, APPLICATION):
+    for dt in (COLLECTION, ALLOCATION, ADJUSTMENT, APPLICATION, EXPENSE):
         if not frappe.db.table_exists(dt):
             continue
         if frappe.db.sql(f"SELECT name FROM `tab{dt}` WHERE evidence_file=%s LIMIT 1", (file_name,)):
@@ -1665,6 +1926,10 @@ def receivable_adjustment_permission_query(user: str | None = None) -> str:
 
 def adjustment_application_permission_query(user: str | None = None) -> str:
     return money_permission_query(APPLICATION, user)
+
+
+def container_expense_permission_query(user: str | None = None) -> str:
+    return money_permission_query(EXPENSE, user)
 
 
 def money_has_permission(doc, ptype: str | None = None, user: str | None = None) -> bool:
@@ -2306,6 +2571,7 @@ for _method in (
     "reject_adjustment", "reverse_adjustment",
     "propose_adjustment_application", "submit_adjustment_application", "verify_adjustment_application",
     "approve_adjustment_application", "reject_adjustment_application", "reverse_adjustment_application",
+    "propose_expense", "submit_expense", "verify_expense", "approve_expense", "reject_expense", "reverse_expense",
     "compensate_for_sale_change", "refresh_money_reconciliation"
 ):
     globals()[_method] = _atomic(globals()[_method])

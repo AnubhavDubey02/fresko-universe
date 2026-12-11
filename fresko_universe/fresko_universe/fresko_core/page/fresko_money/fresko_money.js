@@ -171,6 +171,9 @@ var fresko_money = {
 		me.page.add_inner_button(__('Propose Application'), function() {
 			me.show_propose_application_dialog();
 		});
+		me.page.add_inner_button(__('Add Expense'), function() {
+			me.show_propose_expense_dialog();
+		});
 		}
 		me.page.add_inner_button(__('Sync Ledger'), function() {
 			me.call_api('fresko_universe.money.refresh_money_reconciliation', { company: me.get_company() }, function() {
@@ -209,6 +212,7 @@ var fresko_money = {
 			'    <div class="fm-section" id="sec-allocations"><h5>' + __('Payment Allocations') + '</h5><div class="fm-table-wrap" id="tbl-allocations"></div></div>',
 			'    <div class="fm-section" id="sec-adjustments"><h5>' + __('Receivable Adjustments') + '</h5><div class="fm-table-wrap" id="tbl-adjustments"></div></div>',
 			'    <div class="fm-section" id="sec-applications"><h5>' + __('Adjustment Applications') + '</h5><div class="fm-table-wrap" id="tbl-applications"></div></div>',
+			'    <div class="fm-section" id="sec-expenses"><h5>' + __('Container Expenses') + '</h5><div class="fm-table-wrap" id="tbl-expenses"></div></div>',
 			'    <div class="fm-section"><h5>' + __('Receipt Exceptions') + '</h5><div id="fm-money-exceptions"></div></div>',
 			'  </div>',
 			'  <div class="fm-tab-content hidden" id="fm-tab-receivables">',
@@ -275,7 +279,7 @@ var fresko_money = {
 		var me = this;
 		me.read_generation += 1;
 		$(me.page.main).find('#fm-target-record').remove();
-		$(me.page.main).find('#fm-receivable-result, #fm-projections, #fm-money-exceptions, #tbl-collections, #tbl-allocations, #tbl-adjustments, #tbl-applications').empty();
+		$(me.page.main).find('#fm-receivable-result, #fm-projections, #fm-money-exceptions, #tbl-collections, #tbl-allocations, #tbl-adjustments, #tbl-applications, #tbl-expenses').empty();
 		var company = me.get_company();
 		if (!company) return;
 		me.load_projections();
@@ -360,6 +364,12 @@ var fresko_money = {
 			fields: ['name', 'status', 'receivable_adjustment', 'sale', 'amount', 'currency', 'modified', 'version', 'prepared_by', 'verified_by'],
 			kind: 'application'
 		});
+		me.render_doctype_list('Fresko Container Expense', '#tbl-expenses', {
+			doctype: 'Fresko Container Expense',
+			filters: { company: comp },
+			fields: ['name', 'status', 'container', 'expense_category', 'payee', 'paid_by', 'paid_by_customer', 'amount', 'currency', 'modified', 'version', 'prepared_by', 'verified_by'],
+			kind: 'expense'
+		});
 	},
 
 	render_doctype_list: function(doctype, target_sel, query_cfg) {
@@ -405,6 +415,8 @@ var fresko_money = {
 					summary = [r.allocation_type, r.sale || r.container, 'Coll: ' + r.collection].filter(Boolean).join(' | ');
 				} else if (query_cfg.kind === 'adjustment') {
 					summary = [r.customer, r.adjustment_type, r.agreement_reference].filter(Boolean).join(' | ');
+				} else if (query_cfg.kind === 'expense') {
+					summary = [r.container, r.expense_category, r.payee, r.paid_by === 'DEBTOR_ON_BEHALF' ? 'Paid by ' + r.paid_by_customer : 'Paid by Fresko'].filter(Boolean).join(' | ');
 				} else {
 					summary = ['Sale: ' + r.sale, 'Adj: ' + r.receivable_adjustment].join(' | ');
 				}
@@ -485,7 +497,7 @@ var fresko_money = {
 		}
 	},
 
-	workflow_kind: function(kind) { return {collection: 'collection', allocation: 'payment_allocation', adjustment: 'adjustment', application: 'adjustment_application'}[kind]; },
+	workflow_kind: function(kind) { return {collection: 'collection', allocation: 'payment_allocation', adjustment: 'adjustment', application: 'adjustment_application', expense: 'expense'}[kind]; },
 
 	workflow_arg: function(kind, name, version) {
 		var res = { expected_version: version };
@@ -493,6 +505,7 @@ var fresko_money = {
 		else if (kind === 'allocation') res.allocation_name = name;
 		else if (kind === 'adjustment') res.adjustment_name = name;
 		else if (kind === 'application') res.application_name = name;
+		else if (kind === 'expense') res.expense_name = name;
 		return res;
 	},
 
@@ -624,6 +637,45 @@ var fresko_money = {
 				me.call_api('fresko_universe.money.propose_adjustment', v, function() {
 					d.hide();
 					frappe.show_alert({ message: __('Adjustment proposed'), indicator: 'green' });
+					me.refresh_all();
+				});
+			}
+		});
+		d.fresko_event_id = crypto.randomUUID();
+		d.show();
+	},
+
+	show_propose_expense_dialog: function() {
+		var me = this;
+		var d = new frappe.ui.Dialog({
+			title: __('Add Container Expense'),
+			fields: [
+				{ fieldname: 'container', label: __('Container'), fieldtype: 'Link', options: 'Fresko Container', reqd: 1, default: me.get_container() },
+				{ fieldname: 'expense_category', label: __('Category'), fieldtype: 'Select', options: [
+					{ value: 'CUSTOMS_DUTY', label: __('Customs duty') }, { value: 'CLEARING_AGENT', label: __('Clearing agent (CHA)') },
+					{ value: 'FREIGHT', label: __('Freight / shipping line') }, { value: 'COLD_STORAGE', label: __('Cold storage') },
+					{ value: 'TRANSPORT', label: __('Transport') }, { value: 'LABOUR', label: __('Labour / handling') },
+					{ value: 'COMMISSION', label: __('Commission') }, { value: 'OTHER', label: __('Other') }], reqd: 1 },
+				{ fieldname: 'payee', label: __('Paid to'), fieldtype: 'Data', reqd: 1 },
+				{ fieldname: 'amount', label: __('Amount'), fieldtype: 'Data', reqd: 1 },
+				{ fieldname: 'currency', label: __('Currency'), fieldtype: 'Data', default: 'INR', reqd: 1 },
+				{ fieldname: 'incurred_at', label: __('Bill date'), fieldtype: 'Datetime', default: frappe.datetime.now_datetime(), reqd: 1 },
+				{ fieldname: 'bill_reference', label: __('Bill / invoice number'), fieldtype: 'Data' },
+				{ fieldname: 'evidence', label: __('Bill (evidence)'), fieldtype: 'Link', options: 'Fresko Evidence', reqd: 1 },
+				{ fieldname: 'paid_by', label: __('Who paid'), fieldtype: 'Select', options: [
+					{ value: 'FRESKO', label: __('Fresko') }, { value: 'DEBTOR_ON_BEHALF', label: __('A debtor paid for us (set-off)') }], default: 'FRESKO', reqd: 1 },
+				{ fieldname: 'paid_by_customer', label: __('Debtor who paid'), fieldtype: 'Link', options: 'Customer', depends_on: 'eval:doc.paid_by==="DEBTOR_ON_BEHALF"', mandatory_depends_on: 'eval:doc.paid_by==="DEBTOR_ON_BEHALF"' },
+				{ fieldname: 'setoff_adjustment', label: __('Their set-off'), fieldtype: 'Link', options: 'Fresko Receivable Adjustment', depends_on: 'eval:doc.paid_by==="DEBTOR_ON_BEHALF"', mandatory_depends_on: 'eval:doc.paid_by==="DEBTOR_ON_BEHALF"' },
+				{ fieldname: 'notes', label: __('Notes'), fieldtype: 'Small Text' }
+			],
+			primary_action_label: __('Save Expense'),
+			primary_action: function(v) {
+				v.company = me.get_company();
+				v.source_event_id = d.fresko_event_id;
+				if (v.paid_by !== 'DEBTOR_ON_BEHALF') { delete v.paid_by_customer; delete v.setoff_adjustment; }
+				me.call_api('fresko_universe.money.propose_expense', v, function() {
+					d.hide();
+					frappe.show_alert({ message: __('Expense saved; submit it for checking'), indicator: 'green' });
 					me.refresh_all();
 				});
 			}

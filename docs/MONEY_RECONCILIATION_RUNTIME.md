@@ -273,6 +273,34 @@ checks as the other reports.
   named. CSV and PDF exports are recomputed server-side. The Today page's statement
   tab has a "Download payment sheet PDF" button, and MCP has a read-only
   `payment_sheet` tool.
+## Container expenses and the Expense sheet (owner workflow 2026-12-10)
+
+`Fresko Container Expense` records one bill against one Container. It follows the
+Money ledger rules: service-only writes, an immutable source payload, append-only
+decision history, maker → verifier → approver by three different people, and no
+delete or rename. Corrections are made by a superseding expense or a reversal.
+
+- Fields: category (`CUSTOMS_DUTY`, `CLEARING_AGENT`, `FREIGHT`, `COLD_STORAGE`,
+  `TRANSPORT`, `LABOUR`, `COMMISSION`, `OTHER`), paid to, amount, bill date,
+  bill number, notes, and the bill as required Evidence of the same Container.
+- `paid_by` is `FRESKO` or `DEBTOR_ON_BEHALF`. A debtor-paid expense, for example
+  SNS paying the CHA in cash, must name the paying Customer and its
+  `CUSTOMER_PAID_EXPENSE_SETOFF` Receivable Adjustment (same Company, Customer and
+  currency). It can be approved only while that set-off is APPROVED, and all
+  approved expenses on one set-off cannot exceed its amount
+  (`SETOFF_CAP_EXCEEDED`). The set-off reduces what the debtor owes, and the
+  expense records what it paid for.
+- `money.get_container_expenses(container, as_of)` returns each expense as
+  recorded at the cutoff.
+- The `expense_sheet` container report lists `EXPENSE_LINE` rows by category,
+  then `CATEGORY_TOTAL`, `PAID_BY_TOTAL` and `EXPENSES_TOTAL`. Only APPROVED
+  expenses count. A pending one is listed as `AWAITING_APPROVAL` and makes its
+  totals UNKNOWN, never zero. A debtor-paid bill whose set-off is no longer
+  approved is flagged `SETOFF_NOT_ACTIVE`. A container with no expenses shows
+  `NO_EXPENSES_RECORDED` with no amount, because no record is not zero cost.
+- The Money page has an "Add Expense" button and a Container Expenses list with the
+  usual Submit / Verify / Approve / Reject / Reverse actions. The Reports page,
+  CSV, PDF and the MCP `container_report` tool include the Expense sheet.
 ## Branded PDF exports (`report_pdf`)
 
 - `report_pdf.export_report_pdf(report, container, as_of)` and

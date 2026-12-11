@@ -27,6 +27,7 @@ COLLECTION = "Fresko Collection"
 ALLOCATION = "Fresko Payment Allocation"
 ADJUSTMENT = "Fresko Receivable Adjustment"
 APPLICATION = "Fresko Adjustment Application"
+EXPENSE = "Fresko Container Expense"
 SALE = "Fresko Commercial Sale"
 
 
@@ -965,6 +966,121 @@ class TestMoneyReconciliation(FrappeTestCase):
         total = next(r for r in sheet["rows"] if r["row_type"] == "RECEIPTS_TOTAL")
         self.assertEqual((total["amount"], total["allocated_amount"]), ("1000.00", "1000.00"))
         self.assertTrue(sheet["read_only"])
+
+    def _expense(self, amount="100.00", *, event="expense", **changes):
+        args = {
+            "company": self.container.company, "container": self.container.name, "expense_category": "CUSTOMS_DUTY",
+            "payee": f"Synthetic CHA {self.token}", "amount": amount, "incurred_at": "2026-09-21 09:00:00",
+            "evidence": self.evidence.name, "source_event_id": f"{self.token}:{event}",
+            "currency": self.masters["currency"], "bill_reference": f"SYN-BILL-{event}",
+        }
+        args.update(changes)
+        frappe.set_user(self.maker)
+        result = money.propose_expense(**args)
+        return frappe.get_doc(EXPENSE, result["name"])
+
+    def _expense_sheet(self):
+        from fresko_universe import reporting_engine
+        frappe.set_user("Administrator")
+        grant = frappe.get_doc({"doctype": "User Permission", "user": self.checker, "allow": "Company",
+                                "for_value": self.container.company}).insert(ignore_permissions=True)
+        try:
+            frappe.set_user(self.checker)
+            return reporting_engine.execute_report("expense_sheet", self.container.name)
+        finally:
+            frappe.set_user("Administrator")
+            frappe.delete_doc("User Permission", grant.name, ignore_permissions=True, force=True)
+
+    def test_container_expense_needs_maker_checker_approver_and_is_permanent(self):
+        bill = self._expense("25000.00")
+        self.assertEqual((bill.status, bill.version, bill.paid_by), ("DRAFT", 1, "FRESKO"))
+        replay = money.propose_expense(
+            company=self.container.company, container=self.container.name, expense_category="CUSTOMS_DUTY",
+            payee=f"Synthetic CHA {self.token}", amount="25000.00", incurred_at="2026-09-21 09:00:00",
+            evidence=self.evidence.name, source_event_id=f"{self.token}:expense",
+            currency=self.masters["currency"], bill_reference="SYN-BILL-expense")
+        self.assertTrue(replay["replayed"])
+        with self.assertRaises(frappe.ValidationError):
+            money.propose_expense(
+                company=self.container.company, container=self.container.name, expense_category="CUSTOMS_DUTY",
+                payee=f"Synthetic CHA {self.token}", amount="25001.00", incurred_at="2026-09-21 09:00:00",
+                evidence=self.evidence.name, source_event_id=f"{self.token}:expense", currency=self.masters["currency"])
+        money.submit_expense(bill.name)
+        with self.assertRaises(frappe.PermissionError):
+            money.verify_expense(bill.name)
+        frappe.set_user(self.checker)
+        money.verify_expense(bill.name)
+        with self.assertRaises(frappe.PermissionError):
+            money.approve_expense(bill.name)
+        frappe.set_user(self.approver)
+        money.approve_expense(bill.name)
+        bill.reload()
+        self.assertEqual(bill.status, "APPROVED")
+        self.assertEqual([e["action"] for e in json.loads(bill.decision_history)], ["CREATE", "SUBMIT", "VERIFY", "APPROVE"])
+        frappe.set_user("Administrator")
+        with self.assertRaises(frappe.PermissionError):
+            frappe.get_doc(EXPENSE, bill.name).save()
+        with self.assertRaises(frappe.PermissionError):
+            frappe.delete_doc(EXPENSE, bill.name, force=True)
+        frappe.set_user(self.salesperson)
+        try:
+            visible = frappe.get_list(EXPENSE, filters={"name": bill.name})
+        except frappe.PermissionError:
+            visible = []
+        self.assertEqual(visible, [], "Salespeople never see pooled money records")
+
+        pending = self._expense("300.00", event="expense-pending")
+        sheet = self._expense_sheet()
+        lines = {r["expense"]: r for r in sheet["rows"] if r["row_type"] == "EXPENSE_LINE"}
+        self.assertEqual((lines[bill.name]["state"], lines[bill.name]["amount"]), ("FINAL", "25000.00"))
+        self.assertEqual(lines[pending.name]["state"], "AWAITING_APPROVAL")
+        total = next(r for r in sheet["rows"] if r["row_type"] == "EXPENSES_TOTAL")
+        self.assertIsNone(total["amount"], "a pending bill keeps the total UNKNOWN, never a partial number")
+
+    def test_debtor_paid_expense_needs_approved_setoff_within_its_amount(self):
+        with self.assertRaises(frappe.ValidationError):
+            self._expense(event="expense-no-setoff", paid_by="DEBTOR_ON_BEHALF", paid_by_customer=self.customer)
+        discount = self._adjustment("500.00", event="discount")
+        with self.assertRaises(frappe.ValidationError):
+            self._expense(event="expense-discount", paid_by="DEBTOR_ON_BEHALF", paid_by_customer=self.customer,
+                          setoff_adjustment=discount.name)
+        setoff = self._adjustment("500.00", event="setoff", adjustment_type="CUSTOMER_PAID_EXPENSE_SETOFF")
+        with self.assertRaises(frappe.ValidationError):
+            self._expense(event="expense-fresko-with-setoff", setoff_adjustment=setoff.name)
+        first = self._expense("300.00", event="expense-sns-1", expense_category="CLEARING_AGENT",
+                              paid_by="DEBTOR_ON_BEHALF", paid_by_customer=self.customer, setoff_adjustment=setoff.name)
+        self._review(first, "expense")
+        frappe.set_user(self.approver)
+        with self.assertRaises(frappe.ValidationError):
+            money.approve_expense(first.name)
+        self._approve(setoff, "adjustment")
+        frappe.set_user(self.approver)
+        money.approve_expense(first.name)
+        second = self._expense("250.00", event="expense-sns-2", expense_category="CLEARING_AGENT",
+                               paid_by="DEBTOR_ON_BEHALF", paid_by_customer=self.customer, setoff_adjustment=setoff.name)
+        self._review(second, "expense")
+        frappe.set_user(self.approver)
+        with self.assertRaisesRegex(frappe.ValidationError, "SETOFF_CAP_EXCEEDED"):
+            money.approve_expense(second.name)
+        sheet = self._expense_sheet()
+        paid_by = {r["paid_by"]: r["amount"] for r in sheet["rows"] if r["row_type"] == "PAID_BY_TOTAL"}
+        self.assertIsNone(paid_by["DEBTOR_ON_BEHALF"], "the unapproved second bill keeps the debtor-paid total UNKNOWN")
+        line = next(r for r in sheet["rows"] if r.get("expense") == first.name)
+        self.assertEqual((line["state"], line["setoff_adjustment"]), ("FINAL", setoff.name))
+
+    def test_expense_correction_supersedes_and_history_keeps_old_amount(self):
+        old = self._approve(self._expense("100.00", event="expense-old"), "expense")
+        before = str(frappe.utils.now_datetime())
+        new = self._expense("120.00", event="expense-new", supersedes=old.name, reason="Bill re-issued")
+        self._approve(new, "expense")
+        old.reload()
+        self.assertEqual((old.status, old.superseded_by, old.amount), ("SUPERSEDED", new.name, "100.00"))
+        frappe.set_user(self.checker)
+        live = {e["name"]: e["status"] for e in money.get_container_expenses(self.container.name)["expenses"]}
+        self.assertEqual((live[old.name], live[new.name]), ("SUPERSEDED", "APPROVED"))
+        then = {e["name"]: e["status"] for e in money.get_container_expenses(self.container.name, before)["expenses"]}
+        self.assertEqual(then[old.name], "APPROVED")
+        self.assertNotIn(new.name, then)
 
     @staticmethod
     def _cleanup_test_files(file_names, evidence_names):

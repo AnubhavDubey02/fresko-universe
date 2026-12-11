@@ -213,3 +213,12 @@ an SNS receipt. It is linked to the Fresko obligation it discharges.
 Still open: the meaning of a "crossing" lot (inferred as cross-dock loading without
 storage; UNKNOWN until confirmed); per-buyer SNS credit risk (SNS owes once sold and
 rated per these decisions); supplier-side expense classification.
+
+**Container expenses (owner, 2026-12-10).** Sales, payments and expenses are kept
+as separate sheets. Each container expense is one approved bill in a fixed
+category: customs duty, clearing agent (CHA), freight / shipping line, cold
+storage, transport, labour / handling, commission, or other. When SNS pays an
+expense on Fresko's behalf, the on-behalf cash is recorded as a
+`CUSTOMER_PAID_EXPENSE_SETOFF` against SNS. The expense names that set-off, so
+what SNS owes goes down by exactly what it paid, and the bill is kept as
+evidence. This closes the supplier-side expense classification question above.

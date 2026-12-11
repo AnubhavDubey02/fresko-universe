@@ -14,7 +14,7 @@ from io import StringIO
 
 import frappe
 
-REPORTS = frozenset({'container_stock', 'sales', 'receivables', 'debtor_statement', 'sale_sheet'})
+REPORTS = frozenset({'container_stock', 'sales', 'receivables', 'debtor_statement', 'sale_sheet', 'expense_sheet'})
 READ_ROLES = frozenset({'Fresko Accounts', 'Fresko Approver', 'System Manager'})
 MAX_ROWS = 1200
 MAX_EXPORT_BYTES = 500_000
@@ -44,10 +44,15 @@ COLUMNS = {
         'row_type', 'company', 'container', 'debtor', 'sales_channel', 'end_buyer', 'sale', 'line_key',
         'lot', 'count_size', 'uom', 'qty', 'rate', 'amount', 'currency', 'state', 'source_references', 'as_of',
     ),
+    'expense_sheet': (
+        'row_type', 'company', 'container', 'expense', 'category', 'payee', 'bill_reference', 'incurred_at',
+        'paid_by', 'paid_by_customer', 'setoff_adjustment', 'amount', 'currency', 'state', 'source_references', 'as_of',
+    ),
 }
 # The shareable Sale Sheet PDF leaves out internal identifiers.
 PDF_COLUMNS = {
     'sale_sheet': ('row_type', 'debtor', 'end_buyer', 'lot', 'count_size', 'qty', 'uom', 'rate', 'amount', 'state'),
+    'expense_sheet': ('row_type', 'category', 'payee', 'bill_reference', 'incurred_at', 'paid_by', 'amount', 'state'),
 }
 
 
@@ -403,6 +408,87 @@ def _sheet_total(row_type, company, container, debtor, currency, group, as_of, r
                 rate=average, amount=_money(amount), currency=currency, state=state, source_references=refs, as_of=as_of)
 
 
+_EXPENSE_ORDER = ('CUSTOMS_DUTY', 'CLEARING_AGENT', 'FREIGHT', 'COLD_STORAGE', 'TRANSPORT', 'LABOUR', 'COMMISSION', 'OTHER')
+_EXPENSE_PENDING = {'DRAFT', 'REVIEW_PENDING', 'VERIFIED'}
+
+
+def _expense_sheet(doc, company, cutoff):
+    """Container expense sheet: each bill by category, then category, paid-by and container totals.
+
+    Only APPROVED expenses count. A pending one is listed but makes its totals UNKNOWN,
+    never zero. No expenses recorded is not the same as no cost, so that row has no amount.
+    """
+    from fresko_universe import money
+    view = money.get_container_expenses(doc.name, cutoff.isoformat(sep=' ') if cutoff else None)
+    if view.get('container') != doc.name or view.get('company') != company:
+        _deny()
+    as_of = view['as_of']
+    lines, warnings, groups = [], [], {}
+
+    def blank(**kw):
+        base = dict(row_type=None, company=company, container=doc.name, expense=None, category=None, payee=None,
+                    bill_reference=None, incurred_at=None, paid_by=None, paid_by_customer=None, setoff_adjustment=None,
+                    amount=None, currency=None, state=None, source_references=None, as_of=as_of)
+        base.update(kw)
+        return _row(**base)
+
+    for entry in view['expenses']:
+        status = entry.get('status')
+        if status not in _EXPENSE_PENDING and status != 'APPROVED':
+            continue
+        try:
+            amount = _number(entry.get('amount'), 'expense amount')
+        except ValueError:
+            amount = None
+        if amount is None:
+            state = 'REVIEW_INVALID_VALUE'
+        elif status != 'APPROVED':
+            state = 'AWAITING_APPROVAL'
+        elif entry.get('paid_by') == 'DEBTOR_ON_BEHALF' and entry.get('setoff_status') != 'APPROVED':
+            state = 'SETOFF_NOT_ACTIVE'
+        else:
+            state = 'FINAL'
+        counted = state in ('FINAL', 'SETOFF_NOT_ACTIVE')
+        currency = entry.get('currency')
+        for key in (('CATEGORY_TOTAL', entry.get('expense_category')), ('PAID_BY_TOTAL', entry.get('paid_by')),
+                    ('EXPENSES_TOTAL', None)):
+            group = groups.setdefault((key, currency), {'amount': Decimal('0'), 'unknown': False, 'states': set()})
+            group['states'].add(state)
+            if counted:
+                group['amount'] += amount
+            else:
+                group['unknown'] = True
+        lines.append(blank(row_type='EXPENSE_LINE', expense=entry.get('name'), category=entry.get('expense_category'),
+                           payee=entry.get('payee'), bill_reference=entry.get('bill_reference'),
+                           incurred_at=entry.get('incurred_at'), paid_by=entry.get('paid_by'),
+                           paid_by_customer=entry.get('paid_by_customer'), setoff_adjustment=entry.get('setoff_adjustment'),
+                           amount=_money(amount), currency=currency, state=state, source_references=entry.get('evidence')))
+    rank = {name: i for i, name in enumerate(_EXPENSE_ORDER)}
+    lines.sort(key=lambda r: (rank.get(r['category'], len(rank)), str(r['incurred_at']), str(r['expense'])))
+    rows = list(lines)
+    order = {'CATEGORY_TOTAL': 0, 'PAID_BY_TOTAL': 1, 'EXPENSES_TOTAL': 2}
+    for ((row_type, label), currency), group in sorted(
+            groups.items(), key=lambda g: (order[g[0][0][0]], rank.get(g[0][0][1], 0), str(g[0][0][1]), str(g[0][1]))):
+        states = group['states'] - {'FINAL'}
+        rows.append(blank(row_type=row_type, category=label if row_type == 'CATEGORY_TOTAL' else None,
+                          paid_by=label if row_type == 'PAID_BY_TOTAL' else None,
+                          amount=None if group['unknown'] else _money(group['amount']), currency=currency,
+                          state='FINAL' if not states else sorted(states)[0]))
+    if not rows:
+        rows.append(blank(row_type='NO_EXPENSES', state='NO_EXPENSES_RECORDED'))
+        warnings.append('No expenses are recorded for this container yet; that is not the same as zero cost.')
+    if len(rows) > MAX_ROWS:
+        _bad()
+    states = {r['state'] for r in lines}
+    if 'AWAITING_APPROVAL' in states:
+        warnings.append('Some expenses await approval: they are listed, but their totals stay UNKNOWN until approved.')
+    if 'SETOFF_NOT_ACTIVE' in states:
+        warnings.append('A debtor-paid expense names a set-off that is not approved at this date: check the set-off.')
+    if 'REVIEW_INVALID_VALUE' in states:
+        warnings.append('An expense amount is unreadable: its totals are UNKNOWN; correct it by supersession.')
+    return rows, warnings
+
+
 def _receivables(doc, company, cutoff):
     from fresko_universe import money
     as_of = cutoff.isoformat(sep=' ') if cutoff else None
@@ -670,6 +756,8 @@ def execute_report(report: str, container: str, as_of: str | None = None):
         rows, warnings = _debtor_statement(doc, company, cutoff)
     elif report == 'sale_sheet':
         rows, warnings = _sale_sheet(doc, company, cutoff)
+    elif report == 'expense_sheet':
+        rows, warnings = _expense_sheet(doc, company, cutoff)
     else:
         rows, warnings = _receivables(doc, company, cutoff)
     result = {'report': report, 'company': company, 'container': doc.name,
@@ -680,7 +768,8 @@ def execute_report(report: str, container: str, as_of: str | None = None):
                                    'sales': 'Fresko Commercial reconciliation',
                                    'receivables': 'Fresko Money receivable/collection position',
                                    'debtor_statement': 'Fresko Money receivable/collection position by debtor',
-                                   'sale_sheet': 'Fresko Commercial approved sale lines by debtor'}[report]}
+                                   'sale_sheet': 'Fresko Commercial approved sale lines by debtor',
+                                   'expense_sheet': 'Fresko Money approved container expenses'}[report]}
     if report in PDF_COLUMNS:
         result['pdf_columns'] = list(PDF_COLUMNS[report])
     return result
