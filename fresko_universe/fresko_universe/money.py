@@ -135,6 +135,41 @@ def reverse_adjustment_application(application_name: str, reason: str, evidence:
     _reject_unexpected(unexpected)
     return service.reverse_adjustment_application(application_name=application_name, reason=reason, evidence=evidence, expected_version=expected_version)
 
+@frappe.whitelist(methods=['POST'])
+def propose_expense(*, company: str, container: str, expense_category: str, payee: str, amount: str, incurred_at: str, evidence: str, source_event_id: str, currency: str='INR', paid_by: str='FRESKO', paid_by_customer: str | None=None, setoff_adjustment: str | None=None, bill_reference: str | None=None, notes: str | None=None, supersedes: str | None=None, reason: str | None=None, **unexpected):
+    _reject_unexpected(unexpected)
+    return service.propose_expense(company=company, container=container, expense_category=expense_category, payee=payee, amount=amount, incurred_at=incurred_at, evidence=evidence, source_event_id=source_event_id, currency=currency, paid_by=paid_by, paid_by_customer=paid_by_customer, setoff_adjustment=setoff_adjustment, bill_reference=bill_reference, notes=notes, supersedes=supersedes, reason=reason)
+
+@frappe.whitelist(methods=['POST'])
+def submit_expense(expense_name: str, expected_version: Any=None, **unexpected):
+    _reject_unexpected(unexpected)
+    return service.submit_expense(expense_name=expense_name, expected_version=expected_version)
+
+@frappe.whitelist(methods=['POST'])
+def verify_expense(expense_name: str, expected_version: Any=None, **unexpected):
+    _reject_unexpected(unexpected)
+    return service.verify_expense(expense_name=expense_name, expected_version=expected_version)
+
+@frappe.whitelist(methods=['POST'])
+def approve_expense(expense_name: str, expected_version: Any=None, **unexpected):
+    _reject_unexpected(unexpected)
+    return service.approve_expense(expense_name=expense_name, expected_version=expected_version)
+
+@frappe.whitelist(methods=['POST'])
+def reject_expense(expense_name: str, reason: str, expected_version: Any=None, **unexpected):
+    _reject_unexpected(unexpected)
+    return service.reject_expense(expense_name=expense_name, reason=reason, expected_version=expected_version)
+
+@frappe.whitelist(methods=['POST'])
+def reverse_expense(expense_name: str, reason: str, evidence: str, expected_version: Any=None, **unexpected):
+    _reject_unexpected(unexpected)
+    return service.reverse_expense(expense_name=expense_name, reason=reason, evidence=evidence, expected_version=expected_version)
+
+@frappe.whitelist()
+def get_container_expenses(container: str, as_of: str | None=None, **unexpected):
+    _reject_unexpected(unexpected)
+    return service.get_container_expenses(container=container, as_of=as_of)
+
 @frappe.whitelist()
 def get_collection_position(name: str, as_of: str | None=None, **unexpected):
     _reject_unexpected(unexpected)
@@ -166,14 +201,14 @@ def get_bank_pending_collections(company: str, as_of: str | None=None, **unexpec
     return service.get_bank_pending_collections(company=company, as_of=as_of)
 
 @frappe.whitelist()
-def plan_oldest_first_allocation(collection: str, **unexpected):
+def plan_oldest_first_allocation(collection: str, priority: Any=None, **unexpected):
     _reject_unexpected(unexpected)
-    return service.plan_oldest_first_allocation(collection=collection)
+    return service.plan_oldest_first_allocation(collection=collection, priority=priority)
 
 @frappe.whitelist(methods=['POST'])
-def propose_oldest_first_allocation(*, collection: str, evidence: str, source_event_id: str, **unexpected):
+def propose_oldest_first_allocation(*, collection: str, evidence: str, source_event_id: str, priority: Any=None, **unexpected):
     _reject_unexpected(unexpected)
-    return service.propose_oldest_first_allocation(collection=collection, evidence=evidence, source_event_id=source_event_id)
+    return service.propose_oldest_first_allocation(collection=collection, evidence=evidence, source_event_id=source_event_id, priority=priority)
 
 @frappe.whitelist(methods=['POST'])
 def refresh_money_reconciliation(company: str, **unexpected):

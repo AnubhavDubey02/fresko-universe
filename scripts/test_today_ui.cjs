@@ -65,4 +65,19 @@ assert.strictEqual(t.statement_view({rows: [{row_type: 'NO_SALES'}]}).empty, tru
 // No raw HTML insertion anywhere in the page source (all text uses textContent).
 assert.ok(!/innerHTML/.test(src), 'Today page must not use innerHTML');
 
+// Debtor cycle line: steps done with their dates, open queries counted; nothing recorded is "not started".
+assert.strictEqual(t.cycle_line(undefined), 'Cycle: not started');
+assert.strictEqual(t.cycle_line({last: {}, open_queries: []}), 'Cycle: not started');
+assert.strictEqual(t.cycle_line({last: {RATES_ASKED: '2026-09-21 09:00:00', SALE_SHEET_SHARED: '2026-09-23 18:00:00'},
+    open_queries: [{query: 'Q1'}]}), 'Cycle: Rates asked 2026-09-21 \u00B7 Sale sheet shared 2026-09-23 \u00B7 1 open query');
+// A query sends its kind and amount; a resolution names the query and the fix; nothing else leaks across steps.
+const raised = t.cycle_request({step: 'QUERY_RAISED', query_kind: 'QUANTITY', query_amount: '1400.00', description: '1 box extra',
+    resolves: 'X', resolution_reference: 'Y'}, 'C1', 'SNS', 'ev-1');
+assert.deepStrictEqual(JSON.parse(JSON.stringify(raised)), {container: 'C1', customer: 'SNS', step: 'QUERY_RAISED', source_event_id: 'ev-1',
+    description: '1 box extra', query_kind: 'QUANTITY', query_amount: '1400.00'});
+const resolved = t.cycle_request({step: 'QUERY_RESOLVED', resolves: 'Q1', resolution_reference: 'SALE-9', query_kind: 'RATE'}, 'C1', 'SNS', 'ev-2');
+assert.strictEqual(resolved.resolves, 'Q1');
+assert.strictEqual('query_kind' in resolved, false);
+assert.strictEqual('resolves' in t.cycle_request({step: 'PAYMENT_ASKED', resolves: 'Q1'}, 'C1', 'SNS', 'ev-3'), false);
+
 console.log('PASS: Fresko Today page logic (one-tap versions, ordering, amounts, states, no innerHTML)');

@@ -101,6 +101,7 @@ class Scene:
         self.receipts=[]
         self.sale_containers={}
         self.customer_view={'company':'SYN-COMPANY-A','customer':'SYN-CUST-1','as_of':'2026-09-25 23:59:59','adjustments':[]}
+        self.expense_view={'container':'SYN-CONT-1','company':'SYN-COMPANY-A','as_of':'2026-09-25 23:59:59','expenses':[]}
         self.db=FakeDB(self)
 
     def modules(self):
@@ -156,6 +157,9 @@ class Scene:
         def customer(name,company,as_of=None):
             me.calls.append(('customer',name,company,as_of));return me.customer_view
         money.get_customer_receivable=customer
+        def expenses(name,as_of=None):
+            me.calls.append(('expenses',name,as_of));return me.expense_view
+        money.get_container_expenses=expenses
         return {'frappe':f,'fresko_universe':root,'fresko_universe.fresko_core':core,
                 'fresko_universe.fresko_core.physical':physical,
                 'fresko_universe.fresko_core.services':services,
@@ -305,8 +309,8 @@ class RealSourceReportingTest(unittest.TestCase):
         for as_of in ('', '2026-02-30','tomorrow','2026/09/20','2026-09-20T25:00:00',123):
             with self.subTest(as_of=as_of),self.assertRaises(self.f.ValidationError):self.report(as_of=as_of)
     def test_no_mutation_services_called(self):
-        for name in ('container_stock','sales','receivables','debtor_statement','sale_sheet'):self.report(name)
-        self.assertTrue(all(item[0] in {'get_doc','physical_snapshot','quantity_projection','commercial','money','position','bank_pending'} for item in self.scene.calls))
+        for name in ('container_stock','sales','receivables','debtor_statement','sale_sheet','expense_sheet'):self.report(name)
+        self.assertTrue(all(item[0] in {'get_doc','physical_snapshot','quantity_projection','commercial','money','position','bank_pending','expenses'} for item in self.scene.calls))
     def test_export_recomputes_canonical_read(self):
         file=self.m.export_report_csv('container_stock','SYN-CONT-1')
         self.assertEqual(file['mime_type'],'text/csv;charset=utf-8')
@@ -661,5 +665,75 @@ class PaymentSheetTest(unittest.TestCase):
         rows=list(csv.DictReader(io.StringIO(self.m.export_payment_sheet_csv('SYN-CUST-1')['content'].lstrip('\ufeff'))))
         receipts=sum((Decimal(r['amount']) for r in rows if r['row_type']=='RECEIPT'),Decimal(0))
         self.assertEqual(receipts,Decimal(next(r for r in rows if r['row_type']=='RECEIPTS_TOTAL')['amount']))
+
+class ExpenseSheetTest(unittest.TestCase):
+    """Container expense sheet: approved bills count; pending ones keep totals UNKNOWN, never zero."""
+    report = RealSourceReportingTest.report
+    def setUp(self):
+        RealSourceReportingTest.setUp(self)
+    def expense(self,name,category,amount,status='APPROVED',paid_by='FRESKO',setoff_status=None,at='2026-09-21 10:00:00'):
+        self.scene.expense_view['expenses'].append({
+            'name':name,'status':status,'expense_category':category,'payee':'SYN-PAYEE','bill_reference':'SYN-BILL-'+name,
+            'incurred_at':at,'paid_by':paid_by,'paid_by_customer':'SYN-CUST-1' if paid_by!='FRESKO' else None,
+            'setoff_adjustment':'SYN-ADJ-1' if paid_by!='FRESKO' else None,'setoff_status':setoff_status,
+            'amount':amount,'currency':'INR','evidence':'SYN-EVID-'+name})
+    def rows(self,row_type,as_of=None):
+        return [r for r in self.report('expense_sheet',as_of)['rows'] if r['row_type']==row_type]
+    def test_approved_bills_total_by_category_paid_by_and_container(self):
+        self.expense('E3','TRANSPORT','1500.00')
+        self.expense('E1','CUSTOMS_DUTY','25000.00')
+        self.expense('E2','CLEARING_AGENT','4000.50',paid_by='DEBTOR_ON_BEHALF',setoff_status='APPROVED')
+        result=self.report('expense_sheet')
+        lines=[r for r in result['rows'] if r['row_type']=='EXPENSE_LINE']
+        self.assertEqual([r['category'] for r in lines],['CUSTOMS_DUTY','CLEARING_AGENT','TRANSPORT'])
+        self.assertTrue(all(r['state']=='FINAL' for r in lines))
+        self.assertEqual({r['paid_by']:r['amount'] for r in self.rows('PAID_BY_TOTAL')},{'FRESKO':'26500.00','DEBTOR_ON_BEHALF':'4000.50'})
+        self.assertEqual(self.rows('EXPENSES_TOTAL')[0]['amount'],'30500.50')
+        self.assertEqual(result['source_authority'],'Fresko Money approved container expenses')
+        self.assertIn('payee',result['pdf_columns'])
+        self.assertNotIn('expense',result['pdf_columns'])
+    def test_pending_bill_listed_but_totals_unknown_not_zero(self):
+        self.expense('E1','CUSTOMS_DUTY','25000.00')
+        self.expense('E2','CUSTOMS_DUTY','300.00',status='REVIEW_PENDING')
+        self.expense('E3','FREIGHT','900.00')
+        result=self.report('expense_sheet')
+        by_cat={r['category']:r for r in self.rows('CATEGORY_TOTAL')}
+        self.assertIsNone(by_cat['CUSTOMS_DUTY']['amount'])
+        self.assertEqual(by_cat['CUSTOMS_DUTY']['state'],'AWAITING_APPROVAL')
+        self.assertEqual(by_cat['FREIGHT']['amount'],'900.00')
+        self.assertIsNone(self.rows('EXPENSES_TOTAL')[0]['amount'])
+        self.assertTrue(any('await approval' in w for w in result['warnings']))
+    def test_rejected_superseded_reversed_are_left_out(self):
+        self.expense('E1','LABOUR','100.00')
+        for name,status in (('E2','REJECTED'),('E3','SUPERSEDED'),('E4','REVERSED')):self.expense(name,'LABOUR','999.00',status=status)
+        self.assertEqual([r['expense'] for r in self.rows('EXPENSE_LINE')],['E1'])
+        self.assertEqual(self.rows('EXPENSES_TOTAL')[0]['amount'],'100.00')
+    def test_debtor_paid_bill_without_active_setoff_is_flagged(self):
+        self.expense('E1','CLEARING_AGENT','700.00',paid_by='DEBTOR_ON_BEHALF',setoff_status='REVERSED')
+        result=self.report('expense_sheet')
+        self.assertEqual(self.rows('EXPENSE_LINE')[0]['state'],'SETOFF_NOT_ACTIVE')
+        self.assertEqual(self.rows('EXPENSES_TOTAL')[0]['amount'],'700.00')
+        self.assertTrue(any('set-off' in w for w in result['warnings']))
+    def test_no_expenses_is_not_zero_cost(self):
+        result=self.report('expense_sheet')
+        self.assertEqual(len(result['rows']),1)
+        self.assertEqual(result['rows'][0]['state'],'NO_EXPENSES_RECORDED')
+        self.assertIsNone(result['rows'][0]['amount'])
+    def test_unreadable_amount_makes_totals_unknown(self):
+        self.expense('E1','OTHER','abc')
+        self.assertEqual(self.rows('EXPENSE_LINE')[0]['state'],'REVIEW_INVALID_VALUE')
+        self.assertIsNone(self.rows('EXPENSES_TOTAL')[0]['amount'])
+    def test_cutoff_passed_to_canonical_read(self):
+        self.report('expense_sheet','2026-09-20')
+        self.assertIn(('expenses','SYN-CONT-1','2026-09-20 23:59:59'),self.scene.calls)
+    def test_foreign_company_view_denied(self):
+        self.scene.expense_view['company']='SYN-COMPANY-B'
+        with self.assertRaises(self.f.PermissionError):self.report('expense_sheet')
+    def test_csv_export(self):
+        self.expense('E1','CUSTOMS_DUTY','=1+1')
+        rows=list(csv.DictReader(io.StringIO(self.m.export_report_csv('expense_sheet','SYN-CONT-1')['content'].lstrip('\ufeff'))))
+        self.assertEqual(rows[0]['state'],'REVIEW_INVALID_VALUE')
+        self.assertEqual(rows[0]['amount'],'UNKNOWN')
+
 
 if __name__=='__main__':unittest.main()

@@ -41,10 +41,10 @@ TOOLS = {
         "http": "GET", "params": {}, "required": [],
     },
     "container_report": {
-        "description": "One container report: container_stock, sales, receivables, debtor_statement or sale_sheet (lot/count, qty, rate, amount by debtor). UNKNOWN values are not zero. Read-only.",
+        "description": "One container report: container_stock, sales, receivables, debtor_statement, sale_sheet (lot/count, qty, rate, amount by debtor) or expense_sheet (approved bills by category and who paid). UNKNOWN values are not zero. Read-only.",
         "method": "fresko_universe.reporting_engine.execute_report",
         "http": "GET",
-        "params": {"report": {"type": "string", "enum": ["container_stock", "sales", "receivables", "debtor_statement", "sale_sheet"]},
+        "params": {"report": {"type": "string", "enum": ["container_stock", "sales", "receivables", "debtor_statement", "sale_sheet", "expense_sheet"]},
                    "container": STRING, "as_of": STRING},
         "required": ["report", "container"],
     },
@@ -58,15 +58,21 @@ TOOLS = {
         "method": "fresko_universe.reporting_engine.execute_payment_sheet",
         "http": "GET", "params": {"debtor": STRING, "as_of": STRING}, "required": ["debtor"],
     },
+    "debtor_cycle": {
+        "description": "Where one debtor (for example SNS) stands on each container: rates asked, sale sheet shared, payment asked, and open or resolved queries. Read-only.",
+        "method": "fresko_universe.cycle.get_debtor_cycle",
+        "http": "GET", "params": {"customer": STRING}, "required": ["customer"],
+    },
     "preview_payment_split": {
-        "description": "Preview how one approved, attributed receipt would be split across the debtor's containers, oldest first. Nothing is written. Read-only.",
+        "description": "Preview how one approved, attributed receipt would be split across the debtor's containers. Containers are paid in the order their rates became final; containers still waiting for rates get nothing. Optional priority lists containers to pay first. Nothing is written. Read-only.",
         "method": "fresko_universe.money.plan_oldest_first_allocation",
-        "http": "GET", "params": {"collection": STRING}, "required": ["collection"],
+        "http": "GET", "params": {"collection": STRING, "priority": {"type": "array", "items": STRING}}, "required": ["collection"],
     },
     "draft_payment_split": {
-        "description": "DRAFT ONLY: create the oldest-first payment split for one receipt as allocations waiting for a different person to verify and approve. Requires the Accounts role.",
+        "description": "DRAFT ONLY: create the payment split for one receipt (rates-final order, optional priority containers first) as allocations waiting for a different person to verify and approve. Requires the Accounts role.",
         "method": "fresko_universe.money.propose_oldest_first_allocation",
-        "http": "POST", "params": {"collection": STRING, "evidence": STRING, "source_event_id": STRING},
+        "http": "POST", "params": {"collection": STRING, "evidence": STRING, "source_event_id": STRING,
+                                   "priority": {"type": "array", "items": STRING}},
         "required": ["collection", "evidence", "source_event_id"], "draft": True,
     },
     "draft_rate_sheet": {

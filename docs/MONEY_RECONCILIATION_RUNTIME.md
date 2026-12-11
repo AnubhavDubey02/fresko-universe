@@ -184,28 +184,40 @@ arithmetic beyond summing those projections per debtor and currency.
 - Container-unapplied receipts are listed separately and reduce no debtor balance.
 - Receipts are attributed only through approved allocations. No amount or date
   matching is inferred.
-## Oldest-first allocation proposal (owner decision 2026-12-08)
+## Payment queue allocation proposal (owner decisions 2026-12-08, updated 2026-12-10)
 
-- `plan_oldest_first_allocation(collection)` is read-only and open to Accounts or
-  Approver. `propose_oldest_first_allocation(collection, evidence, source_event_id)`
-  is for an Accounts maker.
+- `plan_oldest_first_allocation(collection, priority=None)` is read-only and open to
+  Accounts or Approver. `propose_oldest_first_allocation(collection, evidence,
+  source_event_id, priority=None)` is for an Accounts maker. The names are kept for
+  compatibility; the order is the payment queue below.
 - The Collection must be APPROVED, eligible (bank-cleared, a complete InProcess slip
   or a cash declaration) and attributed by review to a debtor (`customer`).
   Otherwise the call fails with `BANK_PENDING_INELIGIBLE` or `DEBTOR_UNATTRIBUTED`.
 - The available amount is the receipt amount minus approved and still-open
   allocations of that receipt.
-- The debtor's APPROVED Sales are taken in Container `arrival_date` order, then
-  sale time. Each takes up to its outstanding less open allocations, and the surplus
-  carries forward to the next Sale.
-- Data gaps stop or exclude, never guess:
-  - An older Sale with unknown outstanding (rates pending) stops the waterfall at
-    `stopped_at`.
-  - Containers without an arrival date are listed in `undated_sales` and not ordered.
-  - Any remainder stays unallocated.
+- A Container joins the queue when its rates are final: every open Sale to this
+  debtor (not rejected, superseded or cancelled) is APPROVED with a known
+  receivable. The queue is ordered by the time the Container's last Sale was
+  approved (`rates_final_at`), then arrival date, then Container name. This matches
+  how SNS pays: a container priced earlier is paid earlier, even if it arrived later.
+- Containers still waiting for rates are listed in `awaiting_rates` with
+  `RATES_NOT_FINAL` and receive nothing. They never block containers behind them.
+- `priority` is an optional list of Container names, or the same list as JSON text.
+  These Containers move to the front in that order, and the rest keep queue order.
+  Only queued Containers can be moved (`PRIORITY_NOT_IN_QUEUE`), and duplicates are
+  refused. The result reports `order_basis` (`RATES_FINAL` or
+  `MANUAL_PRIORITY_THEN_RATES_FINAL`) and the numbered `queue` with `moved_up` flags.
+- Within a Container, Sales are paid in sale-time order. Each Sale takes up to its
+  outstanding less open allocations. The surplus carries forward, and any remainder
+  stays unallocated.
 - The proposal creates DRAFT Payment Allocations submitted for review. A different
   verifier and approver must still approve each one, and the collection and sale
   caps apply at approval.
 - Redelivery under the same `source_event_id` replays the existing allocations.
+- The Money page's "Split Receipt" button previews the queue. A row's "Move up"
+  re-plans with the shown order as `priority`, and "Send split for checking" creates
+  the allocations. MCP `preview_payment_split` / `draft_payment_split` accept
+  `priority`.
 
 ## Debtor master statement (`execute_debtor_master`, `export_debtor_master_csv`)
 
@@ -273,6 +285,57 @@ checks as the other reports.
   named. CSV and PDF exports are recomputed server-side. The Today page's statement
   tab has a "Download payment sheet PDF" button, and MCP has a read-only
   `payment_sheet` tool.
+## Container expenses and the Expense sheet (owner workflow 2026-12-10)
+
+`Fresko Container Expense` records one bill against one Container. It follows the
+Money ledger rules: service-only writes, an immutable source payload, append-only
+decision history, maker → verifier → approver by three different people, and no
+delete or rename. Corrections are made by a superseding expense or a reversal.
+
+- Fields: category (`CUSTOMS_DUTY`, `CLEARING_AGENT`, `FREIGHT`, `COLD_STORAGE`,
+  `TRANSPORT`, `LABOUR`, `COMMISSION`, `OTHER`), paid to, amount, bill date,
+  bill number, notes, and the bill as required Evidence of the same Container.
+- `paid_by` is `FRESKO` or `DEBTOR_ON_BEHALF`. A debtor-paid expense, for example
+  SNS paying the CHA in cash, must name the paying Customer and its
+  `CUSTOMER_PAID_EXPENSE_SETOFF` Receivable Adjustment (same Company, Customer and
+  currency). It can be approved only while that set-off is APPROVED, and all
+  approved expenses on one set-off cannot exceed its amount
+  (`SETOFF_CAP_EXCEEDED`). The set-off reduces what the debtor owes, and the
+  expense records what it paid for.
+- `money.get_container_expenses(container, as_of)` returns each expense as
+  recorded at the cutoff.
+- The `expense_sheet` container report lists `EXPENSE_LINE` rows by category,
+  then `CATEGORY_TOTAL`, `PAID_BY_TOTAL` and `EXPENSES_TOTAL`. Only APPROVED
+  expenses count. A pending one is listed as `AWAITING_APPROVAL` and makes its
+  totals UNKNOWN, never zero. A debtor-paid bill whose set-off is no longer
+  approved is flagged `SETOFF_NOT_ACTIVE`. A container with no expenses shows
+  `NO_EXPENSES_RECORDED` with no amount, because no record is not zero cost.
+- The Money page has an "Add Expense" button and a Container Expenses list with the
+  usual Submit / Verify / Approve / Reject / Reverse actions. The Reports page,
+  CSV, PDF and the MCP `container_report` tool include the Expense sheet.
+## Debtor cycle (`fresko_universe.cycle`, owner workflow 2026-12-10)
+
+The owner's monthly cycle with a debtor such as SNS has these steps: ask for
+rates, share the sale sheet, ask for payment, and handle any query the debtor
+raises (for example "1 box payment extra" or "short"). Each step is logged as a
+`Fresko Debtor Cycle Event` for one Container and debtor.
+
+- Steps: `RATES_ASKED`, `SALE_SHEET_SHARED`, `PAYMENT_ASKED`, `QUERY_RAISED` and
+  `QUERY_RESOLVED`. Events are append-only and service-only: no edit, delete or
+  rename. A redelivered `source_event_id` replays; a different payload under the
+  same id is `IDEMPOTENCY_PAYLOAD_CONFLICT`.
+- A query needs what it is about (`QUANTITY`, `RATE`, `PAYMENT`, `EXPENSE`,
+  `OTHER`) and a description, with an optional amount. A resolution names the
+  query and how it was fixed. Each query resolves only once (`resolved_query_key`).
+- The log changes no balance. The fix itself is made in the ledger, for example a
+  superseding Sale, a set-off or a reallocation. The resolution records which one.
+- `get_container_cycle(container)` and `get_debtor_cycle(customer)` are read-only.
+  They return each debtor's last date per step, a `stage`, and the open and
+  resolved queries. Containers the user may not read are left out.
+- On the Today page's statement, each container card shows the cycle line (for
+  example "Rates asked 2026-09-21 · Sale sheet shared 2026-09-23 · 1 open query")
+  and an "Update cycle" button. MCP has a read-only `debtor_cycle` tool.
+- Access: Accounts and Approver only. Salespeople and supplier roles are denied.
 ## Branded PDF exports (`report_pdf`)
 
 - `report_pdf.export_report_pdf(report, container, as_of)` and

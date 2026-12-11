@@ -16,6 +16,8 @@ PROTECTED_DOCTYPES = {
     "Fresko Payment Allocation",
     "Fresko Receivable Adjustment",
     "Fresko Adjustment Application",
+    "Fresko Container Expense",
+    "Fresko Debtor Cycle Event",
     "Fresko Outward",
     "Fresko Field Assertion",
     "Fresko Container Quantity Assertion",

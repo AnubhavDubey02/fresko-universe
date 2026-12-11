@@ -100,6 +100,53 @@ class MoneyContractOfflineTest(unittest.TestCase):
                 money_service.protect_money_file_before_save(file_doc, "before_save")
             self.assertIn("referenced by immutable money record", str(ctx.exception))
 
+    def test_expense_paid_by_rules_fail_before_any_write(self):
+        service = self.service
+        base = dict(company="CO", container="CONT", expense_category="CUSTOMS_DUTY", payee="CHA",
+                    amount="100.00", incurred_at="2026-09-21 09:00:00", evidence="EV", source_event_id="e1")
+        setoff = types.SimpleNamespace(company="CO", customer="SNS", currency="INR", adjustment_type="CUSTOMER_PAID_EXPENSE_SETOFF")
+        cases = (
+            ({"expense_category": "PROFIT"}, "Invalid expense_category"),
+            ({"paid_by": "SOMEONE"}, "Invalid paid_by"),
+            ({"setoff_adjustment": "ADJ-1"}, "cannot name a paying Customer"),
+            ({"paid_by": "DEBTOR_ON_BEHALF", "paid_by_customer": "SNS"}, "requires the paying Customer"),
+            ({"paid_by": "DEBTOR_ON_BEHALF", "paid_by_customer": "OTHER", "setoff_adjustment": "ADJ-1"}, "must match"),
+            ({"amount": "-5"}, "plain decimal"),
+            ({"amount": "1e3"}, "plain decimal"),
+        )
+        with patch("frappe.get_roles", return_value=["Fresko Accounts"]), \
+                patch.object(service, "_locks"), patch.object(service, "_replay_proposal", return_value=None), \
+                patch.object(service, "_linked", side_effect=lambda dt, name: setoff), \
+                patch.object(service, "_insert") as insert:
+            for changes, message in cases:
+                with self.subTest(changes=changes), self.assertRaisesRegex(ValueError, message):
+                    service.propose_expense(**{**base, **changes})
+            insert.assert_not_called()
+            discount = types.SimpleNamespace(company="CO", customer="SNS", currency="INR", adjustment_type="DISCOUNT")
+            with patch.object(service, "_linked", return_value=discount), self.assertRaisesRegex(ValueError, "CUSTOMER_PAID_EXPENSE_SETOFF"):
+                service.propose_expense(**{**base, "paid_by": "DEBTOR_ON_BEHALF", "paid_by_customer": "SNS", "setoff_adjustment": "ADJ-1"})
+            insert.assert_not_called()
+
+    def test_payment_priority_accepts_list_or_json_and_refuses_bad_input(self):
+        parse = self.service._priority_list
+        self.assertEqual(parse(None), [])
+        self.assertEqual(parse(""), [])
+        self.assertEqual(parse(["C-2", "C-1"]), ["C-2", "C-1"])
+        self.assertEqual(parse('["C-2"]'), ["C-2"])
+        for bad in ("C-2", '{"a": 1}', [1], [""], ["C-1", "C-1"], ["C"] * 101):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                parse(bad)
+
+    def test_expense_ledger_is_registered_with_money_protections(self):
+        service = self.service
+        self.assertIn(service.EXPENSE, service.OPERATIONAL)
+        self.assertNotIn("amount", service.OPERATIONAL[service.EXPENSE], "the billed amount is immutable")
+        self.assertNotIn("container", service.OPERATIONAL[service.EXPENSE])
+        source = (Path(__file__).resolve().parents[1] / "fresko_universe/fresko_core/services/money_service.py").read_text()
+        self.assertIn("(COLLECTION, ALLOCATION, ADJUSTMENT, APPLICATION, EXPENSE)", source)
+        for name in ("propose_expense", "submit_expense", "verify_expense", "approve_expense", "reject_expense", "reverse_expense"):
+            self.assertIn(f'"{name}"', source.split("for _method in (")[1])
+
     def test_file_hooks_accept_frappe_doc_and_method_arguments(self):
         file_doc = MagicMock(doctype="File", name="FILE-001", file_url="/files/unreferenced.pdf")
         file_doc.get_doc_before_save.return_value = MagicMock()

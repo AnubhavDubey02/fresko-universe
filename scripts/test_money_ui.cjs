@@ -84,6 +84,49 @@ capture.options.primary_action(bankValues);
 const bankCall = actions.at(-1);
 assert.equal(bankCall.args.source_classification, 'RTGS_NEFT');
 assert.equal(bankCall.args.source_evidence, 'EVIDENCE-1');
+
+assert.equal(ui.workflow_kind('expense'), 'expense');
+assert.deepEqual(JSON.parse(JSON.stringify(ui.workflow_arg('expense', 'EXP-1', 2))), { expense_name: 'EXP-1', expected_version: 2 });
+ui.get_container = () => 'CONT-1';
+ui.show_propose_expense_dialog();
+const expense = dialogs.at(-1);
+const expenseFields = Object.fromEntries(expense.options.fields.map((field) => [field.fieldname, field]));
+assert.equal(expenseFields.evidence.reqd, 1, 'an expense needs its bill');
+assert.equal(expenseFields.container.default, 'CONT-1');
+expense.options.primary_action({ container: 'CONT-1', expense_category: 'CUSTOMS_DUTY', payee: 'CHA', amount: '100.00', paid_by: 'FRESKO', paid_by_customer: 'SNS', setoff_adjustment: 'ADJ-1', evidence: 'EV-1' });
+const expenseCall = actions.at(-1);
+assert.equal(expenseCall.method, 'fresko_universe.money.propose_expense');
+assert.equal(expenseCall.args.company, 'Fresko Test Co');
+assert.equal(expenseCall.args.source_event_id, 'stable-event-id');
+assert.equal('setoff_adjustment' in expenseCall.args, false, 'a Fresko-paid expense never sends a set-off');
+assert.equal('paid_by_customer' in expenseCall.args, false);
+
+// Payment queue preview: shows the rates-final order; "Move up" resends the shown order as priority.
+function queueElement() {
+  return { kids: [], label: '', empty() { this.kids = []; return this; }, append(child) { this.kids.push(child); return this; },
+    text(value) { this.label = value; return this; }, on(_event, handler) { this.handler = handler; return this; } };
+}
+context.$ = () => queueElement();
+const queueBox = queueElement();
+const planCalls = [];
+const splitDialog = { fields_dict: { queue: { wrapper: queueBox } }, get_value: () => 'COLL-9' };
+context.$ = (value) => value === queueBox ? queueBox : queueElement();
+ui.call_api = (method, args, callback) => planCalls.push({ method, args, callback });
+const splitState = { priority: null, plan: {
+  currency: 'INR', available_amount: '1000.00', proposed_amount: '1000.00', unallocated_remainder: '0.00',
+  queue: [{ position: 1, container: 'C-A', container_no: 'AAAA1', moved_up: false }, { position: 2, container: 'C-B', container_no: 'BBBB2', moved_up: false }],
+  allocations: [{ container: 'C-A', amount: '600.10' }, { container: 'C-B', amount: '0.20' }, { container: 'C-B', amount: '399.70' }],
+  awaiting_rates: [{ container: 'C-P', container_no: 'PLUM1' }] } };
+ui.render_payment_queue(splitDialog, splitState);
+const queueRows = queueBox.kids.slice(1).map((row) => row.label);
+assert.deepEqual(queueRows, ['#1 AAAA1 - INR 600.10', '#2 BBBB2 - INR 399.90', 'PLUM1 - waiting for final rates; gets nothing yet']);
+const moveUp = queueBox.kids[2].kids.find((child) => child.label === 'Move up');
+assert.ok(moveUp && !queueBox.kids[1].kids.length, 'only lower rows can move up');
+moveUp.handler();
+assert.equal(planCalls.at(-1).method, 'fresko_universe.money.plan_oldest_first_allocation');
+assert.deepEqual(JSON.parse(planCalls.at(-1).args.priority), ['C-B', 'C-A']);
+assert.deepEqual(splitState.priority, ['C-B', 'C-A']);
+context.$ = jqueryButton;
 console.log('test_money_ui.cjs passed');
 
 // A delayed response must not replace the result of a newer filter selection.
