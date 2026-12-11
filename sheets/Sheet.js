@@ -191,6 +191,12 @@ function onFreskoEdit(e) {
   if (key === 'approve' && ticked) return approveRow(sheet, name, row, map);
   if (key === 'reject' && ticked) return rejectRow(sheet, name, row, map);
   if (key === 'makePdf' && ticked && name === 'Containers') return tickedContainerPdf(sheet, row, map);
+  if (key === 'status' || key === 'approvedBy' || key === 'approvedAt') {
+    // Only the Approve / Reject ticks may set these; typing "APPROVED" would skip the checks.
+    e.range.setValue(e.oldValue === undefined ? '' : e.oldValue);
+    logChange(name, rowKey(sheet, name, row, map), 'BLOCKED_EDIT', 'Tried to type into ' + key + '; restored');
+    return toast('Use the Approve or Reject tick instead of typing here.');
+  }
   var status = sheet.getRange(row, map.status).getValue();
   var dataColumn = TABS[name].columns.some(function (c) { return c[0] === key && c[0] !== 'allocation' && c[0] !== 'pdf' && c[0] !== 'makePdf'; });
   if ((status === 'APPROVED' || status === 'REPLACED' || status === 'REJECTED') && (dataColumn || key === 'status' || key === 'replaces')) {
@@ -229,17 +235,25 @@ function approveRow(sheet, name, row, map) {
     if (r.status === 'REJECTED' || r.status === 'REPLACED') return toast('This row is ' + r.status + '. Add a new row instead.');
     var problems = FreskoCore.validate(name, r);
     if (name === 'Sales' || name === 'Expenses') {
-      var known = readTab('Containers').filter(function (c) { return c.id === r.container && c.status === 'APPROVED'; }).length;
-      if (!known) problems.push('Container ' + r.container + ' is not an approved container yet');
+      var container = readTab('Containers').filter(function (c) { return c.id === r.container && c.status === 'APPROVED'; })[0];
+      if (!container) problems.push('Container ' + r.container + ' is not an approved container yet');
+      else if (name === 'Sales' && container.ratesStatus !== 'PENDING' && FreskoCore.toNumber(r.rate) === null && FreskoCore.toNumber(r.amount) === null) {
+        problems.push('Rate (or a lump-sum Amount) is missing, and container ' + r.container + ' rates are ' + container.ratesStatus);
+      }
     }
     var all = readTab(name);
     if (r.replaces) {
-      var old = all.filter(function (x) { return String(x[TABS[name].key]) === String(r.replaces); })[0];
-      if (!old || old.status !== 'APPROVED') problems.push('"Replaces" must name an APPROVED row (' + r.replaces + ' is not)');
+      // A key can appear on several rows (older REPLACED ones); the one being replaced is the APPROVED one.
+      var old = all.filter(function (x) { return String(x[TABS[name].key]) === String(r.replaces) && x.status === 'APPROVED'; })[0];
+      if (!old) problems.push('"Replaces" must name an APPROVED row (' + r.replaces + ' is not)');
     }
     if (!r[TABS[name].key] && TABS[name].prefix) {
       r[TABS[name].key] = nextId(all, TABS[name].key, TABS[name].prefix);
       sheet.getRange(row, map[TABS[name].key]).setValue(r[TABS[name].key]);
+    } else if (!r.entryNo && name === 'Receipts') {
+      // Entry order decides the waterfall, so a missing entry no. becomes the next number, never 0.
+      r.entryNo = all.reduce(function (m, x) { var n = FreskoCore.toNumber(x.entryNo); return n > m ? n : m; }, 0) + 1;
+      sheet.getRange(row, map.entryNo).setValue(r.entryNo);
     }
     var duplicate = all.some(function (x) {
       return x._row !== row && String(x[TABS[name].key]) === String(r[TABS[name].key]) && x.status === 'APPROVED' && String(r.replaces) !== String(x[TABS[name].key]);
@@ -333,7 +347,7 @@ function recalculate() {
   books.receipts.forEach(function (r) { if (r.status === 'APPROVED' && r.debtor) debtors[r.debtor] = true; });
   var out = [['Debtor', 'Pay order', 'Container No.', 'Short name', 'Qty', 'Sale (₹)', 'Allocated (₹)', 'Pending (₹)', 'Status']];
   var allocation = {};
-  var problems = FreskoCore.duplicateReceipts(books.receipts);
+  var problems = FreskoCore.duplicateReceipts(books.receipts).concat(unloggedApprovals(books));
   Object.keys(debtors).sort().forEach(function (d) {
     var w = FreskoCore.waterfall(books, d);
     w.rows.forEach(function (r) {
@@ -363,6 +377,32 @@ function recalculate() {
     }));
   }
   return problems;
+}
+
+/**
+ * A pasted "APPROVED" skips the checks. Every real approval is written to the Log,
+ * so an APPROVED row without one (or two APPROVED rows with one key) is flagged.
+ */
+function unloggedApprovals(books) {
+  var log = SpreadsheetApp.getActive().getSheetByName('Log');
+  var logged = {};
+  if (log && log.getLastRow() > 1) {
+    log.getRange(2, 3, log.getLastRow() - 1, 3).getValues().forEach(function (r) {
+      if (r[2] === 'APPROVED') logged[r[0] + '|' + r[1]] = true;
+    });
+  }
+  var out = [];
+  [['Containers', books.containers], ['Sales', books.sales], ['Receipts', books.receipts], ['Expenses', books.expenses], ['Queries', books.queries]].forEach(function (t) {
+    var seen = {};
+    t[1].forEach(function (r) {
+      if (r.status !== 'APPROVED') return;
+      var key = String(r[TABS[t[0]].key]);
+      if (!logged[t[0] + '|' + key]) out.push(t[0] + ' row ' + r._row + ' (' + key + ') says APPROVED but was not approved with the tick');
+      if (seen[key]) out.push(t[0] + ': ' + key + ' is APPROVED on two rows (' + seen[key] + ' and ' + r._row + ')');
+      seen[key] = r._row;
+    });
+  });
+  return out;
 }
 
 /** Sheet cells show rupees; unknown stays the word UNKNOWN, never 0. */
