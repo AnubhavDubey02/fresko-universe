@@ -900,19 +900,48 @@ class TestMoneyReconciliation(FrappeTestCase):
         self.assertTrue(again["replayed"])
         self.assertEqual(len(frappe.get_all(ALLOCATION, filters={"collection": coll.name})), 2)
 
-    def test_oldest_first_stops_at_an_older_debt_with_unknown_value(self):
-        coll, old_sale, _, _ = self._waterfall(old_rate=None)
+    def test_payment_queue_skips_a_container_still_waiting_for_rates(self):
+        coll, old_sale, new_sale, _ = self._waterfall(old_rate=None)
         plan = self._oldest_plan(coll)
-        self.assertEqual(plan["allocations"], [])
-        self.assertEqual(plan["stopped_at"]["sale"], old_sale.name)
-        self.assertEqual(plan["unallocated_remainder"], "1000.00")
+        self.assertEqual([(a["sale"], a["amount"]) for a in plan["allocations"]], [(new_sale.name, "1000.00")])
+        self.assertEqual([(w["container"], w["reason"]) for w in plan["awaiting_rates"]],
+                         [(old_sale.container, "RATES_NOT_FINAL")])
+        self.assertEqual([q["container"] for q in plan["queue"]], [new_sale.container])
+        self.assertEqual(plan["unallocated_remainder"], "0.00")
 
-    def test_oldest_first_leaves_surplus_unallocated_and_lists_undated_containers(self):
-        coll, _, new_sale, _ = self._waterfall(receipt="2000", new_arrival=None)
+    def test_payment_queue_includes_undated_containers_and_leaves_surplus(self):
+        coll, old_sale, new_sale, _ = self._waterfall(receipt="2000", new_arrival=None)
         plan = self._oldest_plan(coll)
-        self.assertEqual([a["amount"] for a in plan["allocations"]], ["600.00"])
-        self.assertEqual(plan["undated_sales"], [new_sale.name])
-        self.assertEqual(plan["unallocated_remainder"], "1400.00")
+        self.assertEqual([(a["sale"], a["amount"]) for a in plan["allocations"]],
+                         [(old_sale.name, "600.00"), (new_sale.name, "1000.00")])
+        self.assertEqual(plan["unallocated_remainder"], "400.00")
+
+    def test_payment_queue_follows_rates_final_time_not_arrival(self):
+        # The newer container arrived first, but its rates were approved later.
+        coll, old_sale, new_sale, _ = self._waterfall(new_arrival="2026-08-01")
+        plan = self._oldest_plan(coll)
+        self.assertEqual(plan["order_basis"], "RATES_FINAL")
+        self.assertEqual([(a["sale"], a["amount"]) for a in plan["allocations"]],
+                         [(old_sale.name, "600.00"), (new_sale.name, "400.00")])
+
+    def test_payment_queue_manual_priority_moves_a_priced_container_first(self):
+        coll, old_sale, new_sale, slip = self._waterfall()
+        frappe.set_user(self.checker)
+        plan = money.plan_oldest_first_allocation(collection=coll.name, priority=json.dumps([new_sale.container]))
+        self.assertEqual(plan["order_basis"], "MANUAL_PRIORITY_THEN_RATES_FINAL")
+        self.assertEqual([(q["container"], q["moved_up"]) for q in plan["queue"]],
+                         [(new_sale.container, True), (old_sale.container, False)])
+        self.assertEqual([(a["sale"], a["amount"]) for a in plan["allocations"]], [(new_sale.name, "1000.00")])
+        with self.assertRaisesRegex(frappe.ValidationError, "PRIORITY_NOT_IN_QUEUE"):
+            money.plan_oldest_first_allocation(collection=coll.name, priority=["NOT-A-QUEUED-CONTAINER"])
+        with self.assertRaises(frappe.ValidationError):
+            money.plan_oldest_first_allocation(collection=coll.name, priority=[new_sale.container, new_sale.container])
+        frappe.set_user(self.maker)
+        result = money.propose_oldest_first_allocation(collection=coll.name, evidence=slip.name,
+                                                       source_event_id=f"{self.token}:priority", priority=[new_sale.container])
+        self.assertEqual([(a["sale"], a["amount"], a["status"]) for a in result["allocations"]],
+                         [(new_sale.name, "1000.00", "REVIEW_PENDING")])
+        self.documents[ALLOCATION].extend(a["allocation"] for a in result["allocations"])
 
     def test_oldest_first_requires_attributed_eligible_receipt_and_maker(self):
         frappe.set_user("Administrator")

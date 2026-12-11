@@ -18,7 +18,7 @@ refuses to start if such a tool is ever added.
 | `container_report` | Stock, sales, receivables, debtor statement, sale sheet or expense sheet for one container | No |
 | `debtor_statement` | One debtor (for example SNS) across all containers, with total | No |
 | `payment_sheet` | One debtor's numbered receipts, their container splits, set-offs and totals | No |
-| `preview_payment_split` | Oldest-first split preview for one receipt | No |
+| `preview_payment_split` | Payment-queue split preview for one receipt (rates-final order, optional priority) | No |
 | `draft_payment_split` | Creates that split as allocations **waiting for approval** | Draft only |
 | `draft_rate_sheet` | Proposes rates from one rate sheet **waiting for approval** | Draft only |
 

@@ -201,14 +201,14 @@ def get_bank_pending_collections(company: str, as_of: str | None=None, **unexpec
     return service.get_bank_pending_collections(company=company, as_of=as_of)
 
 @frappe.whitelist()
-def plan_oldest_first_allocation(collection: str, **unexpected):
+def plan_oldest_first_allocation(collection: str, priority: Any=None, **unexpected):
     _reject_unexpected(unexpected)
-    return service.plan_oldest_first_allocation(collection=collection)
+    return service.plan_oldest_first_allocation(collection=collection, priority=priority)
 
 @frappe.whitelist(methods=['POST'])
-def propose_oldest_first_allocation(*, collection: str, evidence: str, source_event_id: str, **unexpected):
+def propose_oldest_first_allocation(*, collection: str, evidence: str, source_event_id: str, priority: Any=None, **unexpected):
     _reject_unexpected(unexpected)
-    return service.propose_oldest_first_allocation(collection=collection, evidence=evidence, source_event_id=source_event_id)
+    return service.propose_oldest_first_allocation(collection=collection, evidence=evidence, source_event_id=source_event_id, priority=priority)
 
 @frappe.whitelist(methods=['POST'])
 def refresh_money_reconciliation(company: str, **unexpected):

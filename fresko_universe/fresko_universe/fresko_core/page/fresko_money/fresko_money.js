@@ -174,6 +174,9 @@ var fresko_money = {
 		me.page.add_inner_button(__('Add Expense'), function() {
 			me.show_propose_expense_dialog();
 		});
+		me.page.add_inner_button(__('Split Receipt'), function() {
+			me.show_payment_split_dialog();
+		});
 		}
 		me.page.add_inner_button(__('Sync Ledger'), function() {
 			me.call_api('fresko_universe.money.refresh_money_reconciliation', { company: me.get_company() }, function() {
@@ -682,6 +685,79 @@ var fresko_money = {
 		});
 		d.fresko_event_id = crypto.randomUUID();
 		d.show();
+	},
+
+	// Payment queue: containers are paid in the order their rates became final.
+	// Moving a container up sends the shown order as the manual priority.
+	show_payment_split_dialog: function() {
+		var me = this;
+		var state = { priority: null, plan: null };
+		var d = new frappe.ui.Dialog({
+			title: __('Split Receipt Across Containers'),
+			fields: [
+				{ fieldname: 'collection', label: __('Approved receipt'), fieldtype: 'Link', options: 'Fresko Collection', reqd: 1,
+					change: function() { state.priority = null; me.preview_payment_split(d, state); } },
+				{ fieldname: 'evidence', label: __('Receipt slip (evidence)'), fieldtype: 'Link', options: 'Fresko Evidence', reqd: 1 },
+				{ fieldname: 'queue', fieldtype: 'HTML' }
+			],
+			primary_action_label: __('Send split for checking'),
+			primary_action: function(v) {
+				var args = { collection: v.collection, evidence: v.evidence, source_event_id: d.fresko_event_id };
+				if (state.priority) args.priority = JSON.stringify(state.priority);
+				me.call_api('fresko_universe.money.propose_oldest_first_allocation', args, function() {
+					d.hide();
+					frappe.show_alert({ message: __('Split sent for checking'), indicator: 'green' });
+					me.refresh_all();
+				});
+			}
+		});
+		d.fresko_event_id = crypto.randomUUID();
+		d.show();
+		return d;
+	},
+
+	preview_payment_split: function(d, state) {
+		var me = this;
+		var collection = d.get_value('collection');
+		if (!collection) return;
+		var args = { collection: collection };
+		if (state.priority) args.priority = JSON.stringify(state.priority);
+		me.call_api('fresko_universe.money.plan_oldest_first_allocation', args, function(plan) {
+			state.plan = plan;
+			me.render_payment_queue(d, state);
+		});
+	},
+
+	render_payment_queue: function(d, state) {
+		var me = this, plan = state.plan || {};
+		var $box = $(d.fields_dict.queue.wrapper).empty();
+		var paise = {};
+		(plan.allocations || []).forEach(function(a) {
+			paise[a.container] = (paise[a.container] || 0) + Math.round(Number(a.amount) * 100);
+		});
+		$box.append($('<p></p>').text(__('Receipt') + ': ' + plan.currency + ' ' + plan.available_amount +
+			' | ' + __('Split') + ': ' + plan.proposed_amount + ' | ' + __('Left over') + ': ' + plan.unallocated_remainder));
+		var order = (plan.queue || []).map(function(q) { return q.container; });
+		(plan.queue || []).forEach(function(q, index) {
+			var share = paise[q.container];
+			var $row = $('<div class="fm-queue-row"></div>').text('#' + q.position + ' ' + (q.container_no || q.container) + ' - ' +
+				(share === undefined ? __('nothing from this receipt') : plan.currency + ' ' + (share / 100).toFixed(2)) +
+				(q.moved_up ? ' (' + __('moved up') + ')' : ''));
+			if (index > 0) {
+				var $up = $('<button class="btn btn-xs btn-default fm-action-btn"></button>').text(__('Move up'));
+				$up.on('click', function() {
+					var next = order.slice();
+					next.splice(index - 1, 0, next.splice(index, 1)[0]);
+					state.priority = next;
+					me.preview_payment_split(d, state);
+				});
+				$row.append(' ').append($up);
+			}
+			$box.append($row);
+		});
+		(plan.awaiting_rates || []).forEach(function(w) {
+			$box.append($('<div class="text-muted"></div>').text((w.container_no || w.container) + ' - ' + __('waiting for final rates; gets nothing yet')));
+		});
 	},
 
 	show_propose_application_dialog: function() {

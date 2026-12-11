@@ -222,3 +222,12 @@ expense on Fresko's behalf, the on-behalf cash is recorded as a
 `CUSTOMER_PAID_EXPENSE_SETOFF` against SNS. The expense names that set-off, so
 what SNS owes goes down by exactly what it paid, and the bill is kept as
 evidence. This closes the supplier-side expense classification question above.
+
+**Payment order (owner, 2026-12-10; updates "Allocation order" above).** The SNS
+PDFs show payment does not follow arrival strictly: a plum container waiting for
+final rates was paid after a later red-globe container, and the 3rd apple container
+was paid before the 4th. A container therefore joins the payment queue when its
+rates are final, and queued containers are paid in the order their rates became
+final. A container still waiting for rates gets nothing and blocks nobody. A person
+may move a priced container up for one split. Every split is still only a proposal
+that a different checker and approver must approve.

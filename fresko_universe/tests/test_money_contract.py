@@ -127,6 +127,16 @@ class MoneyContractOfflineTest(unittest.TestCase):
                 service.propose_expense(**{**base, "paid_by": "DEBTOR_ON_BEHALF", "paid_by_customer": "SNS", "setoff_adjustment": "ADJ-1"})
             insert.assert_not_called()
 
+    def test_payment_priority_accepts_list_or_json_and_refuses_bad_input(self):
+        parse = self.service._priority_list
+        self.assertEqual(parse(None), [])
+        self.assertEqual(parse(""), [])
+        self.assertEqual(parse(["C-2", "C-1"]), ["C-2", "C-1"])
+        self.assertEqual(parse('["C-2"]'), ["C-2"])
+        for bad in ("C-2", '{"a": 1}', [1], [""], ["C-1", "C-1"], ["C"] * 101):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                parse(bad)
+
     def test_expense_ledger_is_registered_with_money_protections(self):
         service = self.service
         self.assertIn(service.EXPENSE, service.OPERATIONAL)
