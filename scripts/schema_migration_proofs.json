@@ -40,6 +40,10 @@
     {
       "id": "container_expense_ledger",
       "path": "scripts/prove_container_expense_upgrade.py"
+    },
+    {
+      "id": "debtor_cycle_log",
+      "path": "scripts/prove_debtor_cycle_upgrade.py"
     }
   ]
 }

@@ -261,7 +261,7 @@ var fresko_today = {
         });
     },
     render_statement: function(result) {
-        var me = this, out = me.el('ft-statement'), view = me.statement_view(result);
+        var me = this, out = me.el('ft-statement'), view = me.statement_view(result), cycles = {};
         out.replaceChildren();
         if (view.empty) { out.append(me.make('p', 'ft-empty', 'No sales found for ' + result.debtor + '.')); return; }
         view.totals.forEach(function(t) {
@@ -283,9 +283,87 @@ var fresko_today = {
             card.append(me.make('h3', 'ft-title', row.container_no || row.container));
             card.append(me.make('p', 'ft-pill', me.state_label(row.statement_state)));
             card.append(me.figures(row));
+            var cycle = me.make('p', 'ft-cycle', 'Cycle: loading...');
+            var update = me.make('button', 'btn btn-default btn-sm', 'Update cycle'); update.type = 'button';
+            update.addEventListener('click', function() { me.cycle_dialog(row.container, result.debtor); });
+            card.append(cycle, update);
+            cycles[row.container] = cycle;
             out.append(card);
         });
         view.warnings.forEach(function(w) { out.append(me.make('p', 'ft-note', w)); });
+        me.load_cycles(result.debtor, cycles);
+    },
+    // Debtor cycle: rates asked -> sale sheet shared -> payment asked, plus queries.
+    CYCLE_STEPS: [['RATES_ASKED', 'Rates asked'], ['SALE_SHEET_SHARED', 'Sale sheet shared'], ['PAYMENT_ASKED', 'Payment asked'],
+                  ['QUERY_RAISED', 'They raised a query'], ['QUERY_RESOLVED', 'Query resolved']],
+    QUERY_KINDS: [['QUANTITY', 'Quantity / boxes'], ['RATE', 'Rate'], ['PAYMENT', 'Payment'], ['EXPENSE', 'Expense'], ['OTHER', 'Other']],
+    cycle_line: function(entry) {
+        if (!entry) return 'Cycle: not started';
+        var parts = this.CYCLE_STEPS.slice(0, 3).filter(function(s) { return entry.last && entry.last[s[0]]; })
+            .map(function(s) { return s[1] + ' ' + String(entry.last[s[0]]).slice(0, 10); });
+        var open = (entry.open_queries || []).length;
+        if (open) parts.push(open + (open === 1 ? ' open query' : ' open queries'));
+        return 'Cycle: ' + (parts.length ? parts.join(' \u00B7 ') : 'not started');
+    },
+    cycle_request: function(values, container, debtor, event_id) {
+        var args = {container: container, customer: debtor, step: values.step, source_event_id: event_id};
+        if (values.occurred_at) args.occurred_at = values.occurred_at;
+        if (values.description) args.description = values.description;
+        if (values.step === 'QUERY_RAISED') {
+            args.query_kind = values.query_kind;
+            if (values.query_amount) args.query_amount = values.query_amount;
+        }
+        if (values.step === 'QUERY_RESOLVED') {
+            args.resolves = values.resolves;
+            args.resolution_reference = values.resolution_reference;
+        }
+        return args;
+    },
+    load_cycles: function(debtor, cycles) {
+        var me = this, seq = me.generation;
+        me.cycles = {};
+        return me.call('fresko_universe.cycle.get_debtor_cycle', {customer: debtor}).then(function(result) {
+            if (seq !== me.generation) return;
+            me.cycles = (result && result.containers) || {};
+            Object.keys(cycles).forEach(function(name) { cycles[name].textContent = me.cycle_line(me.cycles[name]); });
+        }).catch(function() {
+            Object.keys(cycles).forEach(function(name) { cycles[name].textContent = 'Cycle: could not load'; });
+        });
+    },
+    cycle_dialog: function(container, debtor) {
+        var me = this, entry = (me.cycles || {})[container];
+        var open = ((entry && entry.open_queries) || []).map(function(q) {
+            return {value: q.query, label: q.kind + ': ' + q.description};
+        });
+        var steps = me.CYCLE_STEPS.filter(function(s) { return s[0] !== 'QUERY_RESOLVED' || open.length; })
+            .map(function(s) { return {value: s[0], label: s[1]}; });
+        var d = new frappe.ui.Dialog({
+            title: 'Update cycle',
+            fields: [
+                {fieldname: 'step', label: 'What happened', fieldtype: 'Select', options: steps, reqd: 1, default: steps[0].value},
+                {fieldname: 'occurred_at', label: 'When', fieldtype: 'Datetime', default: frappe.datetime.now_datetime()},
+                {fieldname: 'query_kind', label: 'Query about', fieldtype: 'Select', depends_on: 'eval:doc.step==="QUERY_RAISED"',
+                 mandatory_depends_on: 'eval:doc.step==="QUERY_RAISED"', options: me.QUERY_KINDS.map(function(k) { return {value: k[0], label: k[1]}; })},
+                {fieldname: 'query_amount', label: 'Amount in question (optional)', fieldtype: 'Data', depends_on: 'eval:doc.step==="QUERY_RAISED"'},
+                {fieldname: 'resolves', label: 'Which query', fieldtype: 'Select', options: open, depends_on: 'eval:doc.step==="QUERY_RESOLVED"',
+                 mandatory_depends_on: 'eval:doc.step==="QUERY_RESOLVED"'},
+                {fieldname: 'resolution_reference', label: 'How it was fixed (record or note)', fieldtype: 'Data',
+                 depends_on: 'eval:doc.step==="QUERY_RESOLVED"', mandatory_depends_on: 'eval:doc.step==="QUERY_RESOLVED"'},
+                {fieldname: 'description', label: 'Details', fieldtype: 'Small Text',
+                 mandatory_depends_on: 'eval:doc.step==="QUERY_RAISED"'}
+            ],
+            primary_action_label: 'Save',
+            primary_action: function(values) {
+                me.call('fresko_universe.cycle.record_cycle_step', me.cycle_request(values, container, debtor, d.fresko_event_id)).then(function() {
+                    d.hide();
+                    frappe.show_alert({message: 'Cycle updated', indicator: 'green'});
+                    me.load_statement(debtor);
+                }).catch(function() { me.status('Not saved. Check the details and try again.'); });
+            }
+        });
+        d.fresko_event_id = crypto.randomUUID();
+        d.show();
+        return d;
     },
     figures: function(row) {
         var me = this, list = me.make('dl', 'ft-figures');

@@ -1,0 +1,181 @@
+{
+ "doctype": "DocType",
+ "name": "Fresko Debtor Cycle Event",
+ "module": "Fresko Core",
+ "engine": "InnoDB",
+ "is_submittable": 0,
+ "track_changes": 0,
+ "allow_rename": 0,
+ "autoname": "naming_series:",
+ "title_field": "name",
+ "search_fields": "container,customer,step,occurred_at",
+ "sort_field": "modified",
+ "sort_order": "DESC",
+ "fields": [
+  {
+   "fieldname": "naming_series",
+   "fieldtype": "Data",
+   "label": "Naming Series",
+   "default": "CYC-.YYYY.-",
+   "read_only": 1
+  },
+  {
+   "fieldname": "company",
+   "fieldtype": "Link",
+   "label": "Company",
+   "options": "Company",
+   "reqd": 1,
+   "read_only": 1
+  },
+  {
+   "fieldname": "container",
+   "fieldtype": "Link",
+   "label": "Container",
+   "options": "Fresko Container",
+   "reqd": 1,
+   "in_list_view": 1,
+   "read_only": 1
+  },
+  {
+   "fieldname": "customer",
+   "fieldtype": "Link",
+   "label": "Debtor",
+   "options": "Customer",
+   "reqd": 1,
+   "in_list_view": 1,
+   "read_only": 1
+  },
+  {
+   "fieldname": "step",
+   "fieldtype": "Select",
+   "label": "Step",
+   "reqd": 1,
+   "in_list_view": 1,
+   "options": "RATES_ASKED\nSALE_SHEET_SHARED\nPAYMENT_ASKED\nQUERY_RAISED\nQUERY_RESOLVED",
+   "read_only": 1
+  },
+  {
+   "fieldname": "occurred_at",
+   "fieldtype": "Datetime",
+   "label": "Occurred At",
+   "reqd": 1,
+   "read_only": 1
+  },
+  {
+   "fieldname": "query_kind",
+   "fieldtype": "Select",
+   "label": "Query About",
+   "options": "\nQUANTITY\nRATE\nPAYMENT\nEXPENSE\nOTHER",
+   "read_only": 1
+  },
+  {
+   "fieldname": "query_amount",
+   "fieldtype": "Data",
+   "label": "Query Amount",
+   "read_only": 1
+  },
+  {
+   "fieldname": "description",
+   "fieldtype": "Small Text",
+   "label": "Description",
+   "read_only": 1
+  },
+  {
+   "fieldname": "resolves",
+   "fieldtype": "Link",
+   "label": "Resolves Query",
+   "options": "Fresko Debtor Cycle Event",
+   "read_only": 1
+  },
+  {
+   "fieldname": "resolution_reference",
+   "fieldtype": "Data",
+   "label": "Resolved By (record or note)",
+   "read_only": 1
+  },
+  {
+   "fieldname": "resolved_query_key",
+   "fieldtype": "Data",
+   "label": "Resolved Query Key",
+   "unique": 1,
+   "read_only": 1
+  },
+  {
+   "fieldname": "evidence",
+   "fieldtype": "Link",
+   "label": "Evidence",
+   "options": "Fresko Evidence",
+   "read_only": 1
+  },
+  {
+   "fieldname": "recorded_by",
+   "fieldtype": "Link",
+   "label": "Recorded By",
+   "options": "User",
+   "read_only": 1
+  },
+  {
+   "fieldname": "recorded_at",
+   "fieldtype": "Datetime",
+   "label": "Recorded At",
+   "read_only": 1
+  },
+  {
+   "fieldname": "source_event_id",
+   "fieldtype": "Data",
+   "label": "Source Event ID",
+   "reqd": 1,
+   "read_only": 1
+  },
+  {
+   "fieldname": "source_event_key",
+   "fieldtype": "Data",
+   "label": "Source Event Key",
+   "unique": 1,
+   "read_only": 1
+  },
+  {
+   "fieldname": "payload_sha256",
+   "fieldtype": "Data",
+   "label": "Payload SHA256",
+   "reqd": 1,
+   "read_only": 1
+  }
+ ],
+ "permissions": [
+  {
+   "role": "Fresko Accounts",
+   "read": 1,
+   "write": 0,
+   "create": 0,
+   "delete": 0,
+   "submit": 0,
+   "cancel": 0,
+   "amend": 0,
+   "report": 1,
+   "export": 1,
+   "import": 0,
+   "share": 0,
+   "print": 1,
+   "email": 0,
+   "if_owner": 0
+  },
+  {
+   "role": "Fresko Approver",
+   "read": 1,
+   "write": 0,
+   "create": 0,
+   "delete": 0,
+   "submit": 0,
+   "cancel": 0,
+   "amend": 0,
+   "report": 1,
+   "export": 1,
+   "import": 0,
+   "share": 0,
+   "print": 1,
+   "email": 0,
+   "if_owner": 0
+  }
+ ]
+}

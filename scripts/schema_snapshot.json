@@ -1195,6 +1195,85 @@
    },
    "module": "Fresko Deals"
   },
+  "Fresko Debtor Cycle Event": {
+   "autoname": "naming_series:",
+   "engine": "InnoDB",
+   "fields": {
+    "company": {
+     "fieldtype": "Link",
+     "options": "Company",
+     "reqd": 1
+    },
+    "container": {
+     "fieldtype": "Link",
+     "options": "Fresko Container",
+     "reqd": 1
+    },
+    "customer": {
+     "fieldtype": "Link",
+     "options": "Customer",
+     "reqd": 1
+    },
+    "description": {
+     "fieldtype": "Small Text"
+    },
+    "evidence": {
+     "fieldtype": "Link",
+     "options": "Fresko Evidence"
+    },
+    "naming_series": {
+     "default": "CYC-.YYYY.-",
+     "fieldtype": "Data"
+    },
+    "occurred_at": {
+     "fieldtype": "Datetime",
+     "reqd": 1
+    },
+    "payload_sha256": {
+     "fieldtype": "Data",
+     "reqd": 1
+    },
+    "query_amount": {
+     "fieldtype": "Data"
+    },
+    "query_kind": {
+     "fieldtype": "Select",
+     "options": "\nQUANTITY\nRATE\nPAYMENT\nEXPENSE\nOTHER"
+    },
+    "recorded_at": {
+     "fieldtype": "Datetime"
+    },
+    "recorded_by": {
+     "fieldtype": "Link",
+     "options": "User"
+    },
+    "resolution_reference": {
+     "fieldtype": "Data"
+    },
+    "resolved_query_key": {
+     "fieldtype": "Data",
+     "unique": 1
+    },
+    "resolves": {
+     "fieldtype": "Link",
+     "options": "Fresko Debtor Cycle Event"
+    },
+    "source_event_id": {
+     "fieldtype": "Data",
+     "reqd": 1
+    },
+    "source_event_key": {
+     "fieldtype": "Data",
+     "unique": 1
+    },
+    "step": {
+     "fieldtype": "Select",
+     "options": "RATES_ASKED\nSALE_SHEET_SHARED\nPAYMENT_ASKED\nQUERY_RAISED\nQUERY_RESOLVED",
+     "reqd": 1
+    }
+   },
+   "module": "Fresko Core"
+  },
   "Fresko Evidence": {
    "autoname": "hash",
    "engine": "InnoDB",
@@ -2624,7 +2703,8 @@
   "unified_intake_drafts",
   "unassigned_evidence_company",
   "sales_channel_selling_agent",
-  "container_expense_ledger"
+  "container_expense_ledger",
+  "debtor_cycle_log"
  ],
  "schema_sources": {
   "install.py": "7440fe0db2e91ecae3feea8097b055a0d7474fafefd45f506087e721bd81d509",

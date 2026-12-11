@@ -58,6 +58,11 @@ TOOLS = {
         "method": "fresko_universe.reporting_engine.execute_payment_sheet",
         "http": "GET", "params": {"debtor": STRING, "as_of": STRING}, "required": ["debtor"],
     },
+    "debtor_cycle": {
+        "description": "Where one debtor (for example SNS) stands on each container: rates asked, sale sheet shared, payment asked, and open or resolved queries. Read-only.",
+        "method": "fresko_universe.cycle.get_debtor_cycle",
+        "http": "GET", "params": {"customer": STRING}, "required": ["customer"],
+    },
     "preview_payment_split": {
         "description": "Preview how one approved, attributed receipt would be split across the debtor's containers. Containers are paid in the order their rates became final; containers still waiting for rates get nothing. Optional priority lists containers to pay first. Nothing is written. Read-only.",
         "method": "fresko_universe.money.plan_oldest_first_allocation",

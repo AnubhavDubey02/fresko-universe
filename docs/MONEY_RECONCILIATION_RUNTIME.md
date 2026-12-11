@@ -313,6 +313,29 @@ delete or rename. Corrections are made by a superseding expense or a reversal.
 - The Money page has an "Add Expense" button and a Container Expenses list with the
   usual Submit / Verify / Approve / Reject / Reverse actions. The Reports page,
   CSV, PDF and the MCP `container_report` tool include the Expense sheet.
+## Debtor cycle (`fresko_universe.cycle`, owner workflow 2026-12-10)
+
+The owner's monthly cycle with a debtor such as SNS has these steps: ask for
+rates, share the sale sheet, ask for payment, and handle any query the debtor
+raises (for example "1 box payment extra" or "short"). Each step is logged as a
+`Fresko Debtor Cycle Event` for one Container and debtor.
+
+- Steps: `RATES_ASKED`, `SALE_SHEET_SHARED`, `PAYMENT_ASKED`, `QUERY_RAISED` and
+  `QUERY_RESOLVED`. Events are append-only and service-only: no edit, delete or
+  rename. A redelivered `source_event_id` replays; a different payload under the
+  same id is `IDEMPOTENCY_PAYLOAD_CONFLICT`.
+- A query needs what it is about (`QUANTITY`, `RATE`, `PAYMENT`, `EXPENSE`,
+  `OTHER`) and a description, with an optional amount. A resolution names the
+  query and how it was fixed. Each query resolves only once (`resolved_query_key`).
+- The log changes no balance. The fix itself is made in the ledger, for example a
+  superseding Sale, a set-off or a reallocation. The resolution records which one.
+- `get_container_cycle(container)` and `get_debtor_cycle(customer)` are read-only.
+  They return each debtor's last date per step, a `stage`, and the open and
+  resolved queries. Containers the user may not read are left out.
+- On the Today page's statement, each container card shows the cycle line (for
+  example "Rates asked 2026-09-21 · Sale sheet shared 2026-09-23 · 1 open query")
+  and an "Update cycle" button. MCP has a read-only `debtor_cycle` tool.
+- Access: Accounts and Approver only. Salespeople and supplier roles are denied.
 ## Branded PDF exports (`report_pdf`)
 
 - `report_pdf.export_report_pdf(report, container, as_of)` and

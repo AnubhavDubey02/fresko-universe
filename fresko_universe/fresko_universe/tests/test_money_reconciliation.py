@@ -1111,6 +1111,41 @@ class TestMoneyReconciliation(FrappeTestCase):
         self.assertEqual(then[old.name], "APPROVED")
         self.assertNotIn(new.name, then)
 
+    def test_debtor_cycle_logs_steps_and_queries_permanently(self):
+        from fresko_universe import cycle
+        base = {"container": self.container.name, "customer": self.customer}
+        frappe.set_user(self.maker)
+        asked = cycle.record_cycle_step(**base, step="RATES_ASKED", source_event_id=f"{self.token}:asked",
+                                        occurred_at="2026-09-21 09:00:00")
+        self.assertTrue(cycle.record_cycle_step(**base, step="RATES_ASKED", source_event_id=f"{self.token}:asked",
+                                                occurred_at="2026-09-21 09:00:00")["replayed"])
+        with self.assertRaisesRegex(frappe.ValidationError, "IDEMPOTENCY_PAYLOAD_CONFLICT"):
+            cycle.record_cycle_step(**base, step="PAYMENT_ASKED", source_event_id=f"{self.token}:asked")
+        cycle.record_cycle_step(**base, step="SALE_SHEET_SHARED", source_event_id=f"{self.token}:shared",
+                                occurred_at="2026-09-23 18:00:00")
+        with self.assertRaises(frappe.ValidationError):
+            cycle.record_cycle_step(**base, step="QUERY_RAISED", source_event_id=f"{self.token}:q-bad", query_kind="QUANTITY")
+        query = cycle.record_cycle_step(**base, step="QUERY_RAISED", source_event_id=f"{self.token}:q1",
+                                        query_kind="QUANTITY", query_amount="1400.00", description="1 box extra")
+        frappe.set_user(self.checker)
+        view = cycle.get_container_cycle(self.container.name)["debtors"][0]
+        self.assertEqual((view["stage"], [q["query"] for q in view["open_queries"]]), ("SALE_SHEET_SHARED", [query["name"]]))
+        cycle.record_cycle_step(**base, step="QUERY_RESOLVED", source_event_id=f"{self.token}:r1",
+                                resolves=query["name"], resolution_reference="Superseding sale")
+        with self.assertRaisesRegex(frappe.ValidationError, "already resolved"):
+            cycle.record_cycle_step(**base, step="QUERY_RESOLVED", source_event_id=f"{self.token}:r2",
+                                    resolves=query["name"], resolution_reference="Again")
+        summary = cycle.get_debtor_cycle(self.customer)["containers"][self.container.name]
+        self.assertEqual((summary["open_queries"], summary["resolved_queries"][0]["resolved_by"]), ([], "Superseding sale"))
+        frappe.set_user("Administrator")
+        with self.assertRaises(frappe.PermissionError):
+            frappe.get_doc("Fresko Debtor Cycle Event", asked["name"]).save()
+        with self.assertRaises(frappe.PermissionError):
+            frappe.delete_doc("Fresko Debtor Cycle Event", asked["name"], force=True)
+        frappe.set_user(self.salesperson)
+        with self.assertRaises(frappe.PermissionError):
+            cycle.record_cycle_step(**base, step="PAYMENT_ASKED", source_event_id=f"{self.token}:sales")
+
     @staticmethod
     def _cleanup_test_files(file_names, evidence_names):
         # Scope by this test's Evidence identity even if a faulty binding chose
