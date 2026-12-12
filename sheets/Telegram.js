@@ -11,28 +11,81 @@ var TG_API = 'https://api.telegram.org/bot';
 var TG_LINK_MINUTES = 15;
 var TG_MAX_LIST = 10;
 var TG_SETTLE_MS = 3 * 60 * 1000; // a draft must be unchanged this long before it is sent (no half-typed rows)
+var TG_MAX_PER_RUN = 20;          // safety: more sends than this in one run pauses the bot
+var TG_MAX_PER_HOUR = 60;
+var TG_SENT_THIS_RUN = 0;
 
 function tgProps() { return PropertiesService.getScriptProperties(); }
 function tgToken() { return tgProps().getProperty('TG_TOKEN'); }
 function tgChats() { return JSON.parse(tgProps().getProperty('TG_CHATS') || '{}'); }
+function tgPaused() { return tgProps().getProperty('TG_PAUSED') || ''; }
 
-/** Calls the Telegram API. The token is removed from any error text before it is logged. */
+/**
+ * Calls the Telegram API. Plain calls go as JSON so numbers (offset, chat id) arrive
+ * exactly; a file upload goes as a form with every other value as text.
+ * The token is removed from any error text before it is logged.
+ */
 function tgCall(method, payload, token) {
   token = token || tgToken();
-  var body = {};
-  Object.keys(payload || {}).forEach(function (k) {
-    var v = payload[k];
-    body[k] = v && typeof v === 'object' && !(v.getBytes) ? JSON.stringify(v) : v;
-  });
+  payload = payload || {};
+  var hasFile = Object.keys(payload).some(function (k) { return payload[k] && payload[k].getBytes; });
+  var options = { method: 'post', muteHttpExceptions: true };
+  if (hasFile) {
+    var form = {};
+    Object.keys(payload).forEach(function (k) {
+      var v = payload[k];
+      form[k] = v && v.getBytes ? v : typeof v === 'object' ? JSON.stringify(v) : String(v);
+    });
+    options.payload = form;
+  } else {
+    options.contentType = 'application/json';
+    options.payload = JSON.stringify(payload);
+  }
   try {
-    var res = UrlFetchApp.fetch(TG_API + token + '/' + method, { method: 'post', payload: body, muteHttpExceptions: true });
+    var res = UrlFetchApp.fetch(TG_API + token + '/' + method, options);
     return JSON.parse(res.getContentText());
   } catch (err) {
     return { ok: false, description: String(err).split(token).join('<token>') };
   }
 }
 
+/** Every outgoing message passes here, so the bot can never flood a phone. */
+function tgSendGuard() {
+  if (tgPaused()) return false;
+  TG_SENT_THIS_RUN++;
+  var hour = String(Math.floor(Date.now() / 3600000));
+  var count = JSON.parse(tgProps().getProperty('TG_HOUR') || '{}');
+  count = count.h === hour ? count : { h: hour, n: 0 };
+  count.n++;
+  tgProps().setProperty('TG_HOUR', JSON.stringify(count));
+  if (TG_SENT_THIS_RUN > TG_MAX_PER_RUN || count.n > TG_MAX_PER_HOUR) {
+    pauseBot('Safety stop: too many messages (' + count.n + ' this hour). Send /resume or use Fresko → Resume Telegram bot.');
+    return false;
+  }
+  return true;
+}
+
+function pauseBot(reason) {
+  if (tgPaused()) return;
+  tgProps().setProperty('TG_PAUSED', reason);
+  logChange('Telegram', '', 'PAUSED', reason);
+  Object.keys(tgChats()).forEach(function (c) {
+    tgCall('sendMessage', { chat_id: c, text: 'Fresko bot paused. ' + reason });
+  });
+}
+
+function resumeBot() {
+  tgProps().deleteProperty('TG_PAUSED');
+  tgProps().deleteProperty('TG_HOUR');
+  logChange('Telegram', '', 'RESUMED', 'Bot resumed');
+}
+
+/** Menu items. */
+function menuPauseBot() { pauseBot('Paused from the Sheet menu. Use Fresko → Resume Telegram bot.'); toast('Telegram bot paused.'); }
+function menuResumeBot() { resumeBot(); toast('Telegram bot resumed.'); }
+
 function tgSend(chatId, text, buttons) {
+  if (!tgSendGuard()) return { ok: false, description: 'paused' };
   var payload = { chat_id: String(chatId), text: String(text).slice(0, 4000) };
   if (buttons) payload.reply_markup = { inline_keyboard: buttons };
   return tgCall('sendMessage', payload);
@@ -50,6 +103,10 @@ function connectTelegram() {
   var me = tgCall('getMe', {}, token);
   if (!me.ok) return ui.alert('Telegram did not accept that token: ' + (me.description || 'unknown error'));
   tgCall('deleteWebhook', {}, token); // getUpdates only works without a webhook
+  // Start after the newest message already waiting, so old messages are never answered again.
+  var last = tgCall('getUpdates', { offset: -1, limit: 1, timeout: 0 }, token);
+  if (last.ok && last.result.length) tgProps().setProperty('TG_OFFSET', String(last.result[0].update_id + 1));
+  tgProps().deleteProperty('TG_PAUSED');
   tgProps().setProperty('TG_TOKEN', token);
   tgProps().setProperty('TG_BOT', me.result.username);
   var exists = ScriptApp.getProjectTriggers().some(function (t) { return t.getHandlerFunction() === 'telegramPoll'; });
@@ -72,7 +129,7 @@ function linkTelegramPhone() {
 
 function disconnectTelegram() {
   ScriptApp.getProjectTriggers().forEach(function (t) { if (t.getHandlerFunction() === 'telegramPoll') ScriptApp.deleteTrigger(t); });
-  ['TG_TOKEN', 'TG_BOT', 'TG_CHATS', 'TG_OFFSET', 'TG_LINK_CODE', 'TG_LINK_UNTIL', 'TG_LINK_TRIES', 'TG_SEEN', 'TG_WAIT'].forEach(function (k) { tgProps().deleteProperty(k); });
+  ['TG_TOKEN', 'TG_BOT', 'TG_CHATS', 'TG_OFFSET', 'TG_LINK_CODE', 'TG_LINK_UNTIL', 'TG_LINK_TRIES', 'TG_SEEN', 'TG_WAIT', 'TG_PAUSED', 'TG_HOUR'].forEach(function (k) { tgProps().deleteProperty(k); });
   logChange('Telegram', '', 'DISCONNECTED', 'Bot token and linked phones removed');
   SpreadsheetApp.getUi().alert('Telegram disconnected. Linked phones were removed.');
 }
@@ -83,19 +140,25 @@ function telegramPoll() {
   if (!tgToken()) return;
   var lock = LockService.getScriptLock();
   if (!lock.tryLock(2000)) return; // the previous run is still busy
+  TG_SENT_THIS_RUN = 0;
   try {
     var offset = Number(tgProps().getProperty('TG_OFFSET') || 0);
-    var res = tgCall('getUpdates', { offset: offset, timeout: 0, allowed_updates: ['message', 'callback_query'] });
+    var res = tgCall('getUpdates', { offset: offset, timeout: 0, limit: 20, allowed_updates: ['message', 'callback_query'] });
     if (!res.ok && res.error_code === 409) {
       logChange('Telegram', '', 'CONFLICT', 'Another copy of this bot is also reading messages (for example a TEST copy). Disconnect Telegram there.');
     }
     if (res.ok) {
       res.result.forEach(function (u) {
-        tgProps().setProperty('TG_OFFSET', String(u.update_id + 1)); // each update is handled at most once
+        // Skip anything already handled, even if Telegram sends it again.
+        if (u.update_id < offset) return;
+        offset = u.update_id + 1;
+        tgProps().setProperty('TG_OFFSET', String(offset));
         try { handleUpdate(u); } catch (err) { logChange('Telegram', 'update ' + u.update_id, 'ERROR', String(err)); }
       });
     }
-    if (Object.keys(tgChats()).length && new Date().getMinutes() % 2 === 0) sendNewDrafts();
+    if (!tgPaused() && Object.keys(tgChats()).length && new Date().getMinutes() % 2 === 0) {
+      try { sendNewDrafts(); } catch (err) { logChange('Telegram', '', 'ERROR', 'Sending drafts: ' + String(err)); }
+    }
   } finally {
     FRESKO_ACTOR = null;
     lock.releaseLock();
@@ -113,6 +176,11 @@ function handleUpdate(u) {
     return;
   }
   FRESKO_ACTOR = 'Telegram: ' + chats[chatId] + ' (' + chatId + ')';
+  var c = FreskoBotText.command(text);
+  // /stop and /resume work even while paused; everything else stays quiet until resumed.
+  if (c.cmd === '/stop') { pauseBot('Paused with /stop by ' + chats[chatId] + '. Send /resume to start again.'); return; }
+  if (c.cmd === '/resume') { resumeBot(); return tgSendKeyboard(chatId, 'Bot resumed.'); }
+  if (tgPaused()) return;
   var wait = JSON.parse(tgProps().getProperty('TG_WAIT') || '{}');
   if (wait[chatId] && text.charAt(0) !== '/') {
     var w = wait[chatId];
@@ -120,7 +188,6 @@ function handleUpdate(u) {
     tgProps().setProperty('TG_WAIT', JSON.stringify(wait));
     return tgSend(chatId, rowAction('r', w.tab, w.row, w.fp, text));
   }
-  var c = FreskoBotText.command(text);
   if (c.cmd === '/pending') return sendPending(chatId);
   if (c.cmd === '/status') return tgSend(chatId, statusText());
   if (c.cmd === '/master') return sendFile(chatId, makeMasterPdf(String(settings()['Main debtor'] || '')), 'Master waterfall');
@@ -138,6 +205,7 @@ function handleUpdate(u) {
 
 /** Sends a message and (re)shows the buttons under the message box. */
 function tgSendKeyboard(chatId, text) {
+  if (!tgSendGuard()) return { ok: false, description: 'paused' };
   return tgCall('sendMessage', { chat_id: String(chatId), text: String(text).slice(0, 4000), reply_markup: FreskoBotText.KEYBOARD });
 }
 
@@ -206,13 +274,15 @@ function sendNewDrafts() {
   draftsByTab().forEach(function (d) {
     var id = d.tab + '|' + d.row._row, fp = rowFingerprint(d.tab, d.row);
     var s = seen[id] && seen[id].fp === fp ? seen[id] : { fp: fp, since: now, sent: false };
+    next[id] = s;
     if (!s.sent && now - s.since >= TG_SETTLE_MS && sent < TG_MAX_LIST) {
-      var m = draftMessage(d);
-      chats.forEach(function (c) { tgSend(c, 'New draft:\n' + m.text, m.buttons); });
+      // Mark as sent and save before sending, so a failure later can never cause a resend loop.
       s.sent = true;
       sent++;
+      tgProps().setProperty('TG_SEEN', JSON.stringify(Object.assign({}, seen, next)));
+      var m = draftMessage(d);
+      chats.forEach(function (c) { tgSend(c, 'New draft:\n' + m.text, m.buttons); });
     }
-    next[id] = s;
   });
   tgProps().setProperty('TG_SEEN', JSON.stringify(next));
 }
@@ -276,6 +346,7 @@ function sendContainerPdf(chatId, text, expenses) {
 
 function sendFile(chatId, file, caption) {
   if (!file) return tgSend(chatId, 'Could not make that PDF. Check the Sheet for the reason.');
+  if (!tgSendGuard()) return;
   var res = tgCall('sendDocument', { chat_id: String(chatId), document: file.getBlob(), caption: caption });
   if (!res.ok) tgSend(chatId, 'PDF saved in Drive but sending failed: ' + file.getUrl());
 }

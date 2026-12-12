@@ -98,6 +98,7 @@ var FreskoBotText = (function () {
     '• /pending — drafts waiting for approval',
     '• /status — balance pending and open containers',
     '• /master — master waterfall PDF',
+    '• /stop — pause the bot (/resume to start again)',
     'New drafts arrive here with Approve / Reject buttons.'
   ].join('\n');
 

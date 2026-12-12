@@ -74,6 +74,8 @@ function onOpen() {
     .addSeparator()
     .addItem('Connect Telegram', 'connectTelegram')
     .addItem('Link a Telegram phone', 'linkTelegramPhone')
+    .addItem('Pause Telegram bot', 'menuPauseBot')
+    .addItem('Resume Telegram bot', 'menuResumeBot')
     .addItem('Disconnect Telegram', 'disconnectTelegram')
     .addSeparator()
     .addItem('First-time setup', 'setup')
