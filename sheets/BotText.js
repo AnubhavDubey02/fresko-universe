@@ -93,14 +93,43 @@ var FreskoBotText = (function () {
   }
 
   var HELP = [
-    'Fresko Books bot',
-    '/pending — drafts waiting for approval',
-    '/status — balance pending and open containers',
-    '/pdf CONTAINER-NO — container statement PDF',
-    '/expenses CONTAINER-NO — expense sheet PDF',
-    '/master — master waterfall PDF',
-    'New drafts are sent here with Approve / Reject buttons.'
+    'Fresko Books bot. Use the buttons below, or:',
+    '• send a container number or short name (e.g. ARKU-5034679 or 4th apple) for its PDFs',
+    '• /pending — drafts waiting for approval',
+    '• /status — balance pending and open containers',
+    '• /master — master waterfall PDF',
+    '• /stop — pause the bot (/resume to start again)',
+    'New drafts arrive here with Approve / Reject buttons.'
   ].join('\n');
+
+  /** Buttons that stay under the message box. Their text is read back by command(). */
+  var KEYBOARD = { keyboard: [[{ text: 'Pending' }, { text: 'Status' }], [{ text: 'Container PDF' }, { text: 'Master PDF' }]],
+    resize_keyboard: true, is_persistent: true };
+
+  /** What a message asks for: { cmd, arg }. Keyboard words and "/pdf@BotName x" both work. */
+  function command(text) {
+    var t = String(text || '').trim();
+    var words = { 'pending': '/pending', 'status': '/status', 'container pdf': '/pdf', 'master pdf': '/master', 'help': '/help' };
+    if (words[t.toLowerCase()]) return { cmd: words[t.toLowerCase()], arg: '' };
+    if (t.charAt(0) !== '/') return { cmd: '', arg: t };
+    var first = t.split(/\s+/)[0];
+    return { cmd: first.toLowerCase().replace(/@.*/, ''), arg: t.slice(first.length).trim() };
+  }
+
+  /** PDF buttons: one row per container, newest pay order first. Callback "d|ID" (statement) or "x|ID" (expenses). */
+  function containerButtons(containers, limit) {
+    var list = containers.filter(function (c) { return c.status === 'APPROVED' && /^[A-Za-z0-9 ._-]{1,40}$/.test(String(c.id)); });
+    list.sort(function (a, b) { return (core().toNumber(b.payOrder) || 0) - (C.toNumber(a.payOrder) || 0); });
+    return list.slice(0, limit || 20).map(function (c) {
+      return [{ text: (c.shortName ? c.shortName + ' — ' : '') + c.id, callback_data: 'd|' + c.id },
+        { text: 'Expenses', callback_data: 'x|' + c.id }];
+    });
+  }
+
+  function decodePdf(data) {
+    var m = /^([dx])\|([A-Za-z0-9 ._-]{1,40})$/.exec(String(data || ''));
+    return m ? { expenses: m[1] === 'x', id: m[2] } : null;
+  }
 
   /** "/pdf arku5034679" or "/pdf 4th apple" -> the approved container, ignoring case, spaces and dashes. */
   function matchContainer(containers, text) {
@@ -113,7 +142,8 @@ var FreskoBotText = (function () {
   }
 
   return { describe: describe, encode: encode, decode: decode, fingerprintSource: fingerprintSource, status: status,
-    matchContainer: matchContainer, HELP: HELP, CODE_TAB: CODE_TAB };
+    matchContainer: matchContainer, command: command, containerButtons: containerButtons, decodePdf: decodePdf,
+    HELP: HELP, KEYBOARD: KEYBOARD, CODE_TAB: CODE_TAB };
 })();
 
 if (typeof module !== 'undefined') module.exports = FreskoBotText;

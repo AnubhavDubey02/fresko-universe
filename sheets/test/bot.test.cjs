@@ -52,6 +52,26 @@ test('status lists open containers and never shows unknown as zero', () => {
   assert.ok(!/Two \(T-2\): Rates Pending ₹0/.test(text));
 });
 
+test('phone words, commands and container text are understood', () => {
+  assert.deepStrictEqual(T.command('Container PDF'), { cmd: '/pdf', arg: '' });
+  assert.deepStrictEqual(T.command(' status '), { cmd: '/status', arg: '' });
+  assert.deepStrictEqual(T.command('/pdf@FreskoBot ARKU-1'), { cmd: '/pdf', arg: 'ARKU-1' });
+  assert.deepStrictEqual(T.command('/PDF'), { cmd: '/pdf', arg: '' });
+  assert.deepStrictEqual(T.command('ARKU-5034679'), { cmd: '', arg: 'ARKU-5034679' });
+});
+
+test('container buttons fit Telegram limits and decode back safely', () => {
+  const list = [A({ id: 'OLD-1', shortName: 'Old', payOrder: 1 }), A({ id: 'NEW-2', shortName: 'New', payOrder: 2 }),
+    { id: 'DRAFT-3', status: 'DRAFT', payOrder: 3 }, A({ id: 'bad|id', payOrder: 4 })];
+  const rows = T.containerButtons(list);
+  assert.deepStrictEqual(rows.map((r) => r[0].callback_data), ['d|NEW-2', 'd|OLD-1']);
+  assert.strictEqual(rows[0][1].callback_data, 'x|NEW-2');
+  rows.forEach((r) => r.forEach((b) => assert.ok(Buffer.byteLength(b.callback_data) <= 64)));
+  assert.deepStrictEqual(T.decodePdf('x|NEW-2'), { expenses: true, id: 'NEW-2' });
+  ['d|', 'q|NEW-2', 'd|a|b', 'a|R|1|0a1b2c3d'].forEach((bad) => assert.strictEqual(T.decodePdf(bad), null, bad));
+  assert.strictEqual(T.decode('d|NEW-2'), null);
+});
+
 test('container lookup ignores case, spaces and dashes, and only finds approved ones', () => {
   const list = [A({ id: 'ARKU-1234567', shortName: '4th Apple' }), { id: 'SEGU-7654321', shortName: 'Red Globe', status: 'DRAFT' }];
   assert.strictEqual(T.matchContainer(list, 'arku1234567').id, 'ARKU-1234567');
