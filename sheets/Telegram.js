@@ -86,6 +86,9 @@ function telegramPoll() {
   try {
     var offset = Number(tgProps().getProperty('TG_OFFSET') || 0);
     var res = tgCall('getUpdates', { offset: offset, timeout: 0, allowed_updates: ['message', 'callback_query'] });
+    if (!res.ok && res.error_code === 409) {
+      logChange('Telegram', '', 'CONFLICT', 'Another copy of this bot is also reading messages (for example a TEST copy). Disconnect Telegram there.');
+    }
     if (res.ok) {
       res.result.forEach(function (u) {
         tgProps().setProperty('TG_OFFSET', String(u.update_id + 1)); // each update is handled at most once
@@ -117,13 +120,31 @@ function handleUpdate(u) {
     tgProps().setProperty('TG_WAIT', JSON.stringify(wait));
     return tgSend(chatId, rowAction('r', w.tab, w.row, w.fp, text));
   }
-  var cmd = text.split(/\s+/)[0].toLowerCase().replace(/@.*/, '');
-  var arg = text.slice(text.split(/\s+/)[0].length).trim();
-  if (cmd === '/pending') return sendPending(chatId);
-  if (cmd === '/status') return tgSend(chatId, statusText());
-  if (cmd === '/pdf' || cmd === '/expenses') return sendContainerPdf(chatId, arg, cmd === '/expenses');
-  if (cmd === '/master') return sendFile(chatId, makeMasterPdf(String(settings()['Main debtor'] || '')), 'Master waterfall');
-  return tgSend(chatId, FreskoBotText.HELP);
+  var c = FreskoBotText.command(text);
+  if (c.cmd === '/pending') return sendPending(chatId);
+  if (c.cmd === '/status') return tgSend(chatId, statusText());
+  if (c.cmd === '/master') return sendFile(chatId, makeMasterPdf(String(settings()['Main debtor'] || '')), 'Master waterfall');
+  if (c.cmd === '/pdf' || c.cmd === '/expenses') {
+    if (c.arg) return sendContainerPdf(chatId, c.arg, c.cmd === '/expenses');
+    return sendContainerList(chatId, 'Which container?');
+  }
+  if (c.cmd === '/start' || c.cmd === '/help') return tgSendKeyboard(chatId, FreskoBotText.HELP);
+  if (!c.cmd) {
+    var found = FreskoBotText.matchContainer(readTab('Containers'), c.arg);
+    if (found) return tgSend(chatId, (found.shortName ? found.shortName + ' — ' : '') + found.id + ': which PDF?', FreskoBotText.containerButtons([found]));
+  }
+  return tgSendKeyboard(chatId, 'Not sure what you mean. Use the buttons below, or send a container number.');
+}
+
+/** Sends a message and (re)shows the buttons under the message box. */
+function tgSendKeyboard(chatId, text) {
+  return tgCall('sendMessage', { chat_id: String(chatId), text: String(text).slice(0, 4000), reply_markup: FreskoBotText.KEYBOARD });
+}
+
+function sendContainerList(chatId, intro) {
+  var buttons = FreskoBotText.containerButtons(readTab('Containers'));
+  if (!buttons.length) return tgSend(chatId, 'No approved containers yet.');
+  tgSend(chatId, intro + ' Tap one (newest first):', buttons);
 }
 
 function linkChat(m, code) {
@@ -143,7 +164,7 @@ function linkChat(m, code) {
   p.setProperty('TG_CHATS', JSON.stringify(chats));
   p.deleteProperty('TG_LINK_CODE');
   logChange('Telegram', chatId, 'LINKED', name);
-  tgSend(chatId, 'Linked, ' + name + '. You can now approve Fresko drafts here.\n\n' + FreskoBotText.HELP);
+  tgSendKeyboard(chatId, 'Linked, ' + name + '. You can now approve Fresko drafts here.\n\n' + FreskoBotText.HELP);
 }
 
 // ---------- Drafts and buttons ----------
@@ -200,6 +221,11 @@ function handleButton(q) {
   var chatId = String(q.message && q.message.chat && q.message.chat.id), chats = tgChats();
   if (!chats[chatId]) { tgCall('answerCallbackQuery', { callback_query_id: q.id }); return; }
   FRESKO_ACTOR = 'Telegram: ' + chats[chatId] + ' (' + chatId + ')';
+  var pdf = FreskoBotText.decodePdf(q.data);
+  if (pdf) {
+    tgCall('answerCallbackQuery', { callback_query_id: q.id, text: 'Making the PDF…' });
+    return sendContainerPdf(chatId, pdf.id, pdf.expenses);
+  }
   var d = FreskoBotText.decode(q.data);
   if (!d) { tgCall('answerCallbackQuery', { callback_query_id: q.id, text: 'Old button. Send /pending.' }); return; }
   tgCall('answerCallbackQuery', { callback_query_id: q.id });
@@ -244,7 +270,7 @@ function statusText() {
 
 function sendContainerPdf(chatId, text, expenses) {
   var c = FreskoBotText.matchContainer(readTab('Containers'), text);
-  if (!c) return tgSend(chatId, 'Which container? Send for example: ' + (expenses ? '/expenses' : '/pdf') + ' ARKU-5034679');
+  if (!c) return sendContainerList(chatId, 'Could not find "' + String(text).slice(0, 40) + '".');
   sendFile(chatId, expenses ? makeExpensePdf(String(c.id)) : makeContainerPdf(String(c.id)), (c.shortName || c.id));
 }
 
