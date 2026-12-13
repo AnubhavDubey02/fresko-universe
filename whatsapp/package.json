@@ -1,0 +1,16 @@
+{
+  "name": "fresko-whatsapp-reader",
+  "private": true,
+  "type": "module",
+  "description": "Read-only WhatsApp reader for Fresko Books: chosen chats -> Sheet Inbox",
+  "engines": { "node": ">=20" },
+  "scripts": {
+    "link": "node reader.mjs --link",
+    "start": "node --max-old-space-size=384 reader.mjs",
+    "test": "node --test test/lib.test.mjs"
+  },
+  "dependencies": {
+    "baileys": "7.2.1",
+    "pino": "^9.6.0"
+  }
+}
