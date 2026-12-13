@@ -59,6 +59,8 @@ var SETTINGS = [
   ['Main debtor full name', 'SNS ENTERPRISES'],
   ['Logo Drive file ID (optional)', ''],
   ['PDF folder name', 'Fresko PDFs'],
+  ['AI model', 'gpt-4.1-mini'],
+  ['AI daily limit', 100],
   ['Make master PDF', false]
 ];
 
@@ -77,6 +79,13 @@ function onOpen() {
     .addItem('Pause Telegram bot', 'menuPauseBot')
     .addItem('Resume Telegram bot', 'menuResumeBot')
     .addItem('Disconnect Telegram', 'disconnectTelegram')
+    .addSeparator()
+    .addItem('Connect AI', 'connectAi')
+    .addItem('Test AI', 'testAi')
+    .addItem('Read Inbox now', 'menuProcessInbox')
+    .addItem('Disconnect AI', 'disconnectAi')
+    .addSeparator()
+    .addItem('Connect WhatsApp reader', 'connectWhatsAppReader')
     .addSeparator()
     .addItem('First-time setup', 'setup')
     .addToUi();
@@ -101,7 +110,12 @@ function setup() {
     settings.getRange(1, 1, 1, 2).setValues([['Setting', 'Value']]).setFontWeight('bold');
     settings.getRange(2, 1, SETTINGS.length, 2).setValues(SETTINGS);
     settings.getRange(1 + SETTINGS.length, 2).insertCheckboxes();
+  } else {
+    // Settings added in later versions are appended; existing values are never changed.
+    var have = settings.getRange(1, 1, settings.getLastRow(), 1).getValues().map(function (r) { return String(r[0]); });
+    SETTINGS.forEach(function (s) { if (have.indexOf(s[0]) < 0) settings.appendRow(s); });
   }
+  inboxSheet();
   var log = ss.getSheetByName('Log') || ss.insertSheet('Log');
   if (log.getLastRow() === 0) {
     log.appendRow(['When', 'Who', 'Tab', 'Key', 'Action', 'Detail']);

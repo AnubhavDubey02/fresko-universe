@@ -69,6 +69,30 @@ Each extra approver phone: **Fresko → Link a Telegram phone** (a new one-time 
 
 A copied Sheet has its own copy of the script, and one bot can serve only one Sheet. After testing on the copy, use **Disconnect Telegram** there, then **Connect Telegram** on the real Sheet with the same token.
 
+## 6. AI reading (OpenAI)
+
+The owner does this himself: the key is a password and must never go into chat, files or logs.
+
+1. At platform.openai.com → API keys → **Create new secret key**. Copy it.
+2. Run `clasp push --force`, reload the Sheet, then **Fresko → First-time setup** (adds the Inbox tab and two settings).
+3. **Fresko → Connect AI** → paste the key → OK. Google asks to allow access once more: Allow. A box says "AI works" or explains the problem.
+   If it says the model does not exist, change **AI model** on the Settings tab (e.g. `gpt-4.1-mini`) and use **Fresko → Test AI**.
+4. Test: send the bot a photo of a payment slip. Within a minute it replies with an **AI draft** and Approve / Reject buttons.
+   If it asks a question, **reply to that message** with the answer (e.g. "amount is 4,50,000, debtor SNS"); it sends the corrected draft.
+
+The AI only makes DRAFT rows. Nothing counts until someone approves it. **AI daily limit** (Settings, default 100 readings) caps spend.
+Every item and what became of it is on the **Inbox** tab (State: NEW, DRAFTED, NO_ENTRY, SKIPPED, ERROR).
+
+## 7. Web link for the WhatsApp reader
+
+The reader on the server sends messages to the Sheet through a web link. In the Sheet: **Extensions → Apps Script**, then:
+
+1. **Deploy → New deployment** → gear icon → **Web app**.
+2. Execute as: **Me**. Who has access: **Anyone** (the reader has no Google login; the secret code protects it). **Deploy** → Allow.
+3. Back in the Sheet: **Fresko → Connect WhatsApp reader**. It shows the **sheetUrl** and **secret** for the server (see `whatsapp/SETUP.md`).
+
+After every later `clasp push`: **Deploy → Manage deployments** → pencil → Version: **New version** → Deploy. The link stays the same.
+
 ## Updating later
 
 ```bash

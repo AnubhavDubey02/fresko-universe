@@ -158,6 +158,7 @@ function telegramPoll() {
     }
     if (!tgPaused() && Object.keys(tgChats()).length && new Date().getMinutes() % 2 === 0) {
       try { sendNewDrafts(); } catch (err) { logChange('Telegram', '', 'ERROR', 'Sending drafts: ' + String(err)); }
+      try { checkWhatsAppQuiet(); } catch (err) { /* reader not set up */ }
     }
   } finally {
     FRESKO_ACTOR = null;
@@ -168,8 +169,10 @@ function telegramPoll() {
 function handleUpdate(u) {
   if (u.callback_query) return handleButton(u.callback_query);
   var m = u.message;
-  if (!m || !m.chat || typeof m.text !== 'string') return;
-  var chatId = String(m.chat.id), text = m.text.trim(), chats = tgChats();
+  if (!m || !m.chat) return;
+  var hasFile = !!(m.photo || m.document);
+  if (typeof m.text !== 'string' && !hasFile) return;
+  var chatId = String(m.chat.id), text = String(m.text || m.caption || '').trim(), chats = tgChats();
   if (!chats[chatId]) {
     // Strangers are ignored silently; only link attempts are logged (see linkChat).
     if (/^\/link\s+\d{6}$/.test(text) && m.chat.type === 'private') return linkChat(m, text.split(/\s+/)[1]);
@@ -181,12 +184,17 @@ function handleUpdate(u) {
   if (c.cmd === '/stop') { pauseBot('Paused with /stop by ' + chats[chatId] + '. Send /resume to start again.'); return; }
   if (c.cmd === '/resume') { resumeBot(); return tgSendKeyboard(chatId, 'Bot resumed.'); }
   if (tgPaused()) return;
+  if (hasFile) return receiveFile(chatId, chats[chatId], m, text);
   var wait = JSON.parse(tgProps().getProperty('TG_WAIT') || '{}');
   if (wait[chatId] && text.charAt(0) !== '/') {
     var w = wait[chatId];
     delete wait[chatId];
     tgProps().setProperty('TG_WAIT', JSON.stringify(wait));
     return tgSend(chatId, rowAction('r', w.tab, w.row, w.fp, text));
+  }
+  if (m.reply_to_message && text.charAt(0) !== '/') {
+    var target = JSON.parse(tgProps().getProperty('TG_MSGROW') || '{}')[String(m.reply_to_message.message_id)];
+    if (target) return correctDraft(chatId, target.tab, target.row, text);
   }
   if (c.cmd === '/pending') return sendPending(chatId);
   if (c.cmd === '/status') return tgSend(chatId, statusText());
@@ -199,6 +207,13 @@ function handleUpdate(u) {
   if (!c.cmd) {
     var found = FreskoBotText.matchContainer(readTab('Containers'), c.arg);
     if (found) return tgSend(chatId, (found.shortName ? found.shortName + ' — ' : '') + found.id + ': which PDF?', FreskoBotText.containerButtons([found]));
+    // Text with numbers (e.g. a forwarded payment message) is read by the AI when it is connected.
+    if (aiKey() && FreskoAiMap.worthReading(c.arg, false)) {
+      addInboxItem({ source: 'TELEGRAM', chat: 'Telegram', sender: chats[chatId], text: c.arg, messageId: 'tg-' + chatId + '-' + m.message_id });
+      tgSend(chatId, 'Reading it…');
+      if (!processInbox(3)) tgSend(chatId, 'No entry found in that. Send a photo of the slip, or add it in the Sheet.');
+      return;
+    }
   }
   return tgSendKeyboard(chatId, 'Not sure what you mean. Use the buttons below, or send a container number.');
 }
@@ -263,7 +278,7 @@ function draftMessage(d) {
 function sendPending(chatId) {
   var drafts = draftsByTab();
   if (!drafts.length) return tgSend(chatId, 'Nothing waiting for approval.');
-  drafts.slice(0, TG_MAX_LIST).forEach(function (d) { var m = draftMessage(d); tgSend(chatId, m.text, m.buttons); });
+  drafts.slice(0, TG_MAX_LIST).forEach(function (d) { var m = draftMessage(d); var res = tgSend(chatId, m.text, m.buttons); if (res && res.ok) rememberMessage(res.result.message_id, d.tab, d.row._row); });
   if (drafts.length > TG_MAX_LIST) tgSend(chatId, (drafts.length - TG_MAX_LIST) + ' more waiting. Approve these, then send /pending again.');
 }
 
@@ -281,7 +296,7 @@ function sendNewDrafts() {
       sent++;
       tgProps().setProperty('TG_SEEN', JSON.stringify(Object.assign({}, seen, next)));
       var m = draftMessage(d);
-      chats.forEach(function (c) { tgSend(c, 'New draft:\n' + m.text, m.buttons); });
+      chats.forEach(function (c) { var res = tgSend(c, 'New draft:\n' + m.text, m.buttons); if (res && res.ok) rememberMessage(res.result.message_id, d.tab, d.row._row); });
     }
   });
   tgProps().setProperty('TG_SEEN', JSON.stringify(next));
@@ -349,4 +364,75 @@ function sendFile(chatId, file, caption) {
   if (!tgSendGuard()) return;
   var res = tgCall('sendDocument', { chat_id: String(chatId), document: file.getBlob(), caption: caption });
   if (!res.ok) tgSend(chatId, 'PDF saved in Drive but sending failed: ' + file.getUrl());
+}
+
+// ---------- AI drafts on Telegram ----------
+
+/** A photo or file sent to the bot: saved to the Inbox and read by the AI straight away. */
+function receiveFile(chatId, name, m, caption) {
+  if (!aiKey()) return tgSend(chatId, 'AI is not connected yet, so I cannot read files. Use Fresko → Connect AI in the Sheet.');
+  var f = m.photo ? m.photo[m.photo.length - 1] : m.document; // the largest photo size
+  var mime = m.photo ? 'image/jpeg' : String(m.document.mime_type || '');
+  if (!/^image\//.test(mime) && mime !== 'application/pdf') return tgSend(chatId, 'Please send a photo or a PDF.');
+  if (f.file_size && f.file_size > INBOX_MAX_FILE_BYTES) return tgSend(chatId, 'That file is over 10 MB. Send a smaller photo.');
+  var info = tgCall('getFile', { file_id: f.file_id });
+  if (!info.ok) return tgSend(chatId, 'Could not download that file from Telegram. Try again.');
+  var blob;
+  try {
+    var res = UrlFetchApp.fetch('https://api.telegram.org/file/bot' + tgToken() + '/' + info.result.file_path, { muteHttpExceptions: true });
+    if (res.getResponseCode() !== 200) return tgSend(chatId, 'Could not download that file from Telegram. Try again.');
+    blob = res.getBlob();
+  } catch (err) {
+    return tgSend(chatId, 'Could not download that file from Telegram. Try again.'); // the error text contains the token: not logged
+  }
+  addInboxItem({ source: 'TELEGRAM', chat: 'Telegram', sender: name, text: caption, messageId: 'tg-' + chatId + '-' + m.message_id,
+    file: { name: (m.document && m.document.file_name) || 'photo.jpg', mime: mime, base64: Utilities.base64Encode(blob.getBytes()) } });
+  tgSend(chatId, 'Got it. Reading…');
+  if (!processInbox(3)) tgSend(chatId, 'I could not find an entry in that. Check the Inbox tab, or add it in the Sheet.');
+}
+
+/** Sends an AI draft at once (with its questions) and remembers which row the message is about. */
+function sendAiDraft(tab, row, doubts) {
+  var chats = Object.keys(tgChats());
+  if (!tgToken() || !chats.length) return;
+  var sheet = SpreadsheetApp.getActive().getSheetByName(tab);
+  var r = rawRow(sheet, row, headerMap(sheet));
+  var m = draftMessage({ tab: tab, row: r });
+  var text = 'AI draft:\n' + m.text + (doubts && doubts.length ? '\n\nQuestions: ' + doubts.join(' / ') + '\nReply to this message with the answer.' : '');
+  var seen = JSON.parse(tgProps().getProperty('TG_SEEN') || '{}');
+  seen[tab + '|' + row] = { fp: rowFingerprint(tab, r), since: Date.now(), sent: true }; // so the timed sender does not repeat it
+  tgProps().setProperty('TG_SEEN', JSON.stringify(seen));
+  chats.forEach(function (c) {
+    var res = tgSend(c, text, m.buttons);
+    if (res && res.ok) rememberMessage(res.result.message_id, tab, row);
+  });
+}
+
+function rememberMessage(messageId, tab, row) {
+  var map = JSON.parse(tgProps().getProperty('TG_MSGROW') || '{}');
+  map[String(messageId)] = { tab: tab, row: row };
+  var keys = Object.keys(map);
+  if (keys.length > 200) keys.slice(0, keys.length - 200).forEach(function (k) { delete map[k]; });
+  tgProps().setProperty('TG_MSGROW', JSON.stringify(map));
+}
+
+/** A reply to a draft message: the AI applies the correction to that DRAFT row only. */
+function correctDraft(chatId, tab, row, text) {
+  var sheet = SpreadsheetApp.getActive().getSheetByName(tab);
+  var map = headerMap(sheet);
+  if (row > sheet.getLastRow()) return tgSend(chatId, 'That row no longer exists.');
+  var current = rawRow(sheet, row, map);
+  if (current.status !== 'DRAFT') return tgSend(chatId, 'That row is already ' + current.status + '. Correct it in the Sheet with a replacing row.');
+  if (!aiKey()) return tgSend(chatId, 'AI is not connected, so please correct the row in the Sheet.');
+  var ctx = aiContext();
+  var reply = FreskoAiMap.parseResponse(aiCall(FreskoAiMap.correctionRequest(aiModel(), ctx, tab, current, text)));
+  if (reply.error) return tgSend(chatId, 'Could not apply that: ' + reply.error);
+  var draft = FreskoAiMap.toDrafts(reply.items, ctx).filter(function (d) { return d.tab === tab; })[0];
+  if (!draft) return tgSend(chatId, 'I did not understand the correction. Please fix it in the Sheet.');
+  var changes = FreskoAiMap.changedFields(current, draft);
+  var keys = Object.keys(changes).filter(function (k) { return map[k]; });
+  if (!keys.length) return tgSend(chatId, 'Nothing changed. ' + (draft.doubts.length ? 'Still unclear: ' + draft.doubts.join(' / ') : ''));
+  keys.forEach(function (k) { sheet.getRange(row, map[k]).setValue(FreskoAiMap.cellSafe(changes[k])); });
+  logChange(tab, 'row ' + row, 'AI_CORRECTION', text.slice(0, 300) + ' -> ' + JSON.stringify(changes).slice(0, 1000));
+  sendAiDraft(tab, row, draft.doubts);
 }

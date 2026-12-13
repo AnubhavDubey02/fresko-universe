@@ -1,0 +1,19 @@
+[Unit]
+Description=Fresko WhatsApp reader (read-only)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=fresko
+WorkingDirectory=/home/fresko/fresko-universe/whatsapp
+ExecStart=/usr/bin/npm start
+Restart=on-failure
+RestartSec=30
+# Exit code 3 = logged out of WhatsApp: a person must link it again, so do not loop.
+RestartPreventExitStatus=3
+NoNewPrivileges=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target
